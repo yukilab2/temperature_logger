@@ -1,0 +1,199 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="840" viewBox="0 0 1200 840" font-family="Hiragino Sans, Noto Sans CJK JP, sans-serif" font-size="13">
+  <defs>
+    <pattern id="bars" width="12" height="10" patternUnits="userSpaceOnUse">
+      <line x1="6" y1="0" x2="6" y2="10" stroke="#d0d0d0" stroke-width="1"/>
+    </pattern>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto-start-reverse">
+      <path d="M0,0 L8,4 L0,8 z" fill="#555"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="840" fill="#fff"/>
+  <text x="20" y="30" font-size="18" font-weight="bold">最終形態（P2〜P4 完了時）</text>
+  <text x="20" y="52" fill="#555">センサの頭だけがかごの中。ケーブル・ハブ・M5Stack はかごの外。既存のヒータとサーモもかごの外で、かごとまとめてビニールで覆う。</text>
+
+  <!-- dimension -->
+  <line x1="40" y1="84" x2="850" y2="84" stroke="#555" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <text x="445" y="77" text-anchor="middle" fill="#333">約 1.5 m（横か 2 段に広がる可能性あり）</text>
+
+  <!-- agricultural vinyl cover over cages and heater -->
+  <rect x="26" y="96" width="852" height="428" rx="16" fill="#e0f2f1" fill-opacity="0.35" stroke="#00897b" stroke-width="2" stroke-dasharray="10,5"/>
+
+  <!-- cages -->
+  <rect x="40" y="110" width="250" height="300" rx="6" fill="url(#bars)" stroke="#555" stroke-width="2"/>
+  <rect x="320" y="110" width="250" height="300" rx="6" fill="url(#bars)" stroke="#555" stroke-width="2"/>
+  <rect x="600" y="110" width="250" height="300" rx="6" fill="url(#bars)" stroke="#555" stroke-width="2"/>
+  <text x="60" y="132" font-weight="bold">かご 1</text>
+  <text x="340" y="132" font-weight="bold">かご 2</text>
+  <text x="620" y="132" font-weight="bold">かご 3</text>
+  <line x1="60" y1="300" x2="270" y2="300" stroke="#8d6e63" stroke-width="5"/>
+  <line x1="340" y1="300" x2="550" y2="300" stroke="#8d6e63" stroke-width="5"/>
+  <line x1="620" y1="300" x2="830" y2="300" stroke="#8d6e63" stroke-width="5"/>
+  <text x="66" y="318" font-size="11" fill="#6d4c41">止まり木</text>
+
+  <!-- existing heater and thermostat: outside the cages, a few cm below cage 1 -->
+  <rect x="56" y="434" width="78" height="38" rx="4" fill="#fff3e0" stroke="#c62828"/>
+  <text x="95" y="450" text-anchor="middle" font-size="11">既存のサーモ</text>
+  <text x="95" y="465" text-anchor="middle" font-size="10" fill="#555">コンセント型</text>
+  <rect x="150" y="428" width="80" height="50" rx="4" fill="#ffe0b2" stroke="#e65100"/>
+  <text x="190" y="449" text-anchor="middle" font-size="12">ヒータ</text>
+  <text x="190" y="466" text-anchor="middle" font-size="10" fill="#555">200 W（既存）</text>
+  <g stroke="#c62828" stroke-width="2" fill="none">
+    <path d="M134,453 H150"/>
+    <path d="M95,472 V560"/>
+    <path d="M95,630 V660"/>
+  </g>
+  <text x="101" y="512" font-size="11" fill="#c62828">AC100V</text>
+
+  <!-- upper-limit thermostat (buy now), outside the cover: wall -> upper limit -> existing thermostat -> heater -->
+  <rect x="40" y="560" width="196" height="70" rx="4" fill="#ffebee" stroke="#c62828" stroke-width="2"/>
+  <text x="138" y="580" text-anchor="middle" font-size="12" font-weight="bold">上限サーモ（市販、PSE）</text>
+  <text x="138" y="598" text-anchor="middle" font-size="11">ダイヤルは実測で決める（§8）</text>
+  <text x="138" y="616" text-anchor="middle" font-size="11">本体とプラグは覆いの外（D8）</text>
+  <rect x="47" y="660" width="96" height="30" rx="4" fill="#fafafa" stroke="#555"/>
+  <text x="95" y="680" text-anchor="middle" font-size="11">壁のコンセント</text>
+  <!-- probe cord of the upper-limit thermostat -->
+  <path d="M40,587 H32 V290 H40" fill="none" stroke="#c62828" stroke-width="1.5" stroke-dasharray="2,3"/>
+  <rect x="36" y="282" width="12" height="16" rx="2" fill="#ffcdd2" stroke="#c62828"/>
+  <text x="54" y="262" font-size="11" fill="#c62828">上限サーモの感温部（一例）</text>
+  <text x="54" y="277" font-size="10" fill="#c62828">止まり木の高さ。かごの外から</text>
+
+  <!-- cables 0.5sq 4-core (drawn first, under the devices); nested lanes, no crossings -->
+  <g fill="none" stroke="#9e9e9e" stroke-width="5" stroke-linejoin="round">
+    <path d="M304,265 H312 V596 H970 V530"/>
+    <path d="M259,482 V604 H980 V530"/>
+    <path d="M584,265 H592 V588 H960 V530"/>
+    <path d="M864,265 H868 V580 H950 V530"/>
+    <path d="M906,188 V572 H940 V530"/>
+  </g>
+
+  <!-- sensors: head inside the cage, clamp outside the wall -->
+  <g fill="#1565c0">
+    <path d="M262,262 q14,-18 28,0 z" fill="#90caf9" stroke="#1565c0"/>
+    <rect x="270" y="262" width="12" height="7"/>
+    <rect x="290" y="252" width="14" height="26"/>
+    <text x="236" y="252" font-weight="bold">S0</text>
+
+    <path d="M542,262 q14,-18 28,0 z" fill="#90caf9" stroke="#1565c0"/>
+    <rect x="550" y="262" width="12" height="7"/>
+    <rect x="570" y="252" width="14" height="26"/>
+    <text x="516" y="252" font-weight="bold">S1</text>
+
+    <path d="M822,262 q14,-18 28,0 z" fill="#90caf9" stroke="#1565c0"/>
+    <rect x="830" y="262" width="12" height="7"/>
+    <rect x="850" y="252" width="14" height="26"/>
+    <text x="796" y="252" font-weight="bold">S2</text>
+
+    <!-- S4: near the heater, outside the cages, under the cover -->
+    <path d="M245,470 q14,-18 28,0 z" fill="#90caf9" stroke="#1565c0"/>
+    <rect x="252" y="470" width="14" height="12"/>
+    <text x="278" y="466" font-weight="bold" font-size="12">S4</text>
+    <text x="252" y="500" text-anchor="end" font-size="11">ヒータ付近</text>
+  </g>
+
+  <!-- holder callout -->
+  <line x1="276" y1="244" x2="230" y2="186" stroke="#1565c0" stroke-dasharray="2,2"/>
+  <rect x="56" y="146" width="226" height="40" rx="4" fill="#e3f2fd" stroke="#1565c0"/>
+  <text x="64" y="162" font-size="11">頭（SHT40 フレキ + カバー）だけ中</text>
+  <text x="64" y="178" font-size="11">クリップとケーブルは外（無着色 PLA）</text>
+
+  <!-- cover note -->
+  <text x="604" y="440" font-size="12" font-weight="bold" fill="#00695c">農業用ビニールの覆い</text>
+  <text x="604" y="458" font-size="11" fill="#00695c">かご 3 つと既存のヒータ・サーモをまとめて覆う</text>
+  <text x="604" y="476" font-size="11" fill="#00695c">ヒータの表面を膜に触れさせない・近づけない</text>
+  <text x="604" y="494" font-size="11" fill="#00695c">（膜が溶けると煙が出る）</text>
+
+  <!-- S3 room sensor (outside the cover) -->
+  <path d="M892,172 q14,-18 28,0 z" fill="#90caf9" stroke="#1565c0"/>
+  <rect x="899" y="172" width="14" height="16" fill="#1565c0"/>
+  <text x="924" y="150" fill="#1565c0" font-weight="bold">S3 室温</text>
+  <text x="924" y="166" font-size="11" fill="#555">（ケースから 30 cm 以上離す）</text>
+
+  <!-- right block: case, hub, CoreS3 SE, RTC, USB, Wi-Fi (shifted right by 30) -->
+  <g transform="translate(30,0)">
+    <!-- main case -->
+    <rect x="884" y="200" width="216" height="346" rx="10" fill="#f5f5f5" stroke="#616161" stroke-width="2"/>
+    <text x="894" y="220" font-size="12" font-weight="bold" fill="#424242">本体ケース（PLA）</text>
+    <text x="894" y="237" font-size="10" fill="#616161">線は全部 背面下の斜面から</text>
+    <!-- hanging tabs -->
+    <rect x="900" y="184" width="24" height="18" rx="3" fill="#f5f5f5" stroke="#616161" stroke-width="2"/>
+    <circle cx="912" cy="192" r="4" fill="#fff" stroke="#616161"/>
+    <rect x="1060" y="184" width="24" height="18" rx="3" fill="#f5f5f5" stroke="#616161" stroke-width="2"/>
+    <circle cx="1072" cy="192" r="4" fill="#fff" stroke="#616161"/>
+    <text x="932" y="196" font-size="10" fill="#616161">掛けるタブ ×2</text>
+    <!-- hub -->
+    <rect x="900" y="420" width="170" height="110" rx="8" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+    <text x="985" y="445" text-anchor="middle" font-weight="bold">ハブ（ユニバーサル基板）</text>
+    <text x="985" y="465" text-anchor="middle" font-size="11">ADA-2717（6 ch を使う）</text>
+    <text x="985" y="481" text-anchor="middle" font-size="11">ch ごとに 100 Ω と 2.2 kΩ ×2</text>
+    <text x="985" y="497" text-anchor="middle" font-size="11">端子台 ×6</text>
+
+    <!-- M5Stack CoreS3 SE: default screen shows one bird per cage -->
+    <rect x="930" y="250" width="130" height="120" rx="12" fill="#eceff1" stroke="#37474f" stroke-width="2"/>
+    <rect x="942" y="262" width="106" height="78" fill="#263238"/>
+    <g>
+      <circle cx="960" cy="292" r="10" fill="#eceff1"/>
+      <path d="M969,290 l7,3 l-7,3 z" fill="#ef5350"/>
+      <circle cx="963" cy="289" r="1.6" fill="#263238"/>
+      <circle cx="995" cy="292" r="10" fill="#eceff1"/>
+      <path d="M1004,290 l7,3 l-7,3 z" fill="#ef5350"/>
+      <circle cx="998" cy="289" r="1.6" fill="#263238"/>
+      <circle cx="1030" cy="292" r="10" fill="#eceff1"/>
+      <path d="M1039,290 l7,3 l-7,3 z" fill="#ef5350"/>
+      <circle cx="1033" cy="289" r="1.6" fill="#263238"/>
+    </g>
+    <g font-size="9" fill="#a5d6a7" text-anchor="middle">
+      <text x="962" y="322">27.5</text>
+      <text x="997" y="322">26.8</text>
+      <text x="1032" y="322">28.1</text>
+    </g>
+    <text x="995" y="358" text-anchor="middle" font-size="12" font-weight="bold">CoreS3 SE</text>
+    <path d="M1040,420 V370" stroke="#6a1b9a" stroke-width="3" fill="none"/>
+    <text x="1046" y="392" font-size="11" fill="#6a1b9a">M-Bus</text>
+    <text x="1046" y="406" font-size="11" fill="#6a1b9a">5 本</text>
+    <path d="M945,370 V380" stroke="#ef6c00" stroke-width="3" fill="none"/>
+    <rect x="900" y="380" width="90" height="28" rx="4" fill="#fff3e0" stroke="#ef6c00" stroke-width="2"/>
+    <text x="945" y="399" text-anchor="middle" font-size="11" font-weight="bold">Unit RTC</text>
+
+    <!-- USB power -->
+    <path d="M1060,320 H1084 V640" stroke="#333" stroke-width="2" fill="none"/>
+    <rect x="1064" y="640" width="40" height="30" rx="4" fill="#fafafa" stroke="#555"/>
+    <text x="1084" y="659" text-anchor="middle" font-size="10">USB</text>
+    <text x="1084" y="686" text-anchor="middle" font-size="11" fill="#555">5V 電源</text>
+
+    <!-- Wi-Fi -->
+    <rect x="1060" y="70" width="90" height="34" rx="4" fill="#f3e5f5" stroke="#7b1fa2"/>
+    <text x="1105" y="92" text-anchor="middle" font-size="12">家のルータ</text>
+    <rect x="880" y="64" width="160" height="46" rx="4" fill="#f3e5f5" stroke="#7b1fa2"/>
+    <text x="960" y="83" text-anchor="middle" font-size="12">スマホ・PC のブラウザ</text>
+    <text x="960" y="100" text-anchor="middle" font-size="11" fill="#555">閲覧・CSV（設定は本体で）</text>
+    <g stroke="#7b1fa2" stroke-width="2" stroke-dasharray="6,4" fill="none">
+      <path d="M1040,87 H1060"/>
+      <path d="M1105,104 V226 H1050 V250"/>
+    </g>
+    <text x="1112" y="160" font-size="11" fill="#7b1fa2">Wi-Fi</text>
+  </g>
+
+  <!-- P5: only if needed (dashed, no wiring drawn) -->
+  <rect x="340" y="636" width="300" height="54" rx="6" fill="#fff8e1" stroke="#ef6c00" stroke-dasharray="6,4"/>
+  <text x="490" y="657" text-anchor="middle" font-size="12">SSR 制御（P5）</text>
+  <text x="490" y="677" text-anchor="middle" font-size="11" fill="#555">必要なら（P4 の記録で判断）</text>
+
+  <!-- legend -->
+  <g font-size="11" transform="translate(0,40)">
+    <line x1="20" y1="716" x2="50" y2="716" stroke="#9e9e9e" stroke-width="5"/>
+    <text x="56" y="720">0.5sq 4 芯（最長 3 m）</text>
+    <line x1="20" y1="736" x2="50" y2="736" stroke="#ef6c00" stroke-width="3"/>
+    <text x="56" y="740">Grove（市販）。紫は M-Bus の線</text>
+    <line x1="20" y1="756" x2="50" y2="756" stroke="#c62828" stroke-width="2"/>
+    <text x="56" y="760">AC100V（壁 → 上限サーモ → 既存のサーモ → ヒータ）</text>
+    <line x1="440" y1="716" x2="470" y2="716" stroke="#00897b" stroke-width="2" stroke-dasharray="10,5"/>
+    <text x="476" y="720">農業用ビニールの覆い</text>
+    <line x1="440" y1="736" x2="470" y2="736" stroke="#7b1fa2" stroke-width="2" stroke-dasharray="6,4"/>
+    <text x="476" y="740">Wi-Fi（閲覧だけ）</text>
+    <line x1="440" y1="756" x2="470" y2="756" stroke="#ef6c00" stroke-width="2" stroke-dasharray="6,4"/>
+    <text x="476" y="760">P5（必要なら。P4 の記録で判断）</text>
+    <line x1="760" y1="716" x2="790" y2="716" stroke="#c62828" stroke-width="1.5" stroke-dasharray="2,3"/>
+    <text x="796" y="720">上限サーモの感温部のコード</text>
+    <text x="20" y="786" fill="#555">S0〜S4 の配置は SPEC Q4 の既定案。ヒータとサーモの位置は一例。上限サーモの感温部の位置は、説明書の確認と実測で決める（SPEC D8）。本体の既定の画面は、かごごとの鳥の絵と温度（SPEC §7.1）。</text>
+  </g>
+</svg>

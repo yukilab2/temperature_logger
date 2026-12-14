@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="640" viewBox="0 0 1060 640" font-family="Hiragino Sans, Noto Sans CJK JP, sans-serif" font-size="13">
+  <rect width="1060" height="640" fill="#fff"/>
+  <text x="20" y="30" font-size="18" font-weight="bold">開発中（P1b）: 本番のハブ + SENSEVAL-SHT4XV1（SHT40 の評価基板）</text>
+  <text x="20" y="52" fill="#555">まずケーブル試験用のファームで、手持ちのケーブル 3 m を試す。記録と Web は基板を待つ間に書く。P1a は CoreS3 SE 単体。</text>
+
+  <!-- router & browser -->
+  <rect x="420" y="78" width="110" height="34" rx="4" fill="#f3e5f5" stroke="#7b1fa2"/>
+  <text x="475" y="100" text-anchor="middle" font-size="12">家のルータ</text>
+
+  <!-- Mac -->
+  <rect x="40" y="170" width="190" height="120" rx="6" fill="#eceff1" stroke="#37474f" stroke-width="2"/>
+  <rect x="52" y="182" width="166" height="90" fill="#cfd8dc"/>
+  <text x="135" y="215" text-anchor="middle" font-size="12">cargo build</text>
+  <text x="135" y="233" text-anchor="middle" font-size="12">espflash</text>
+  <text x="135" y="251" text-anchor="middle" font-size="12">ブラウザ</text>
+  <rect x="20" y="290" width="230" height="12" rx="4" fill="#b0bec5"/>
+  <text x="135" y="324" text-anchor="middle" font-weight="bold">Mac</text>
+
+  <!-- CoreS3 SE -->
+  <rect x="340" y="170" width="130" height="120" rx="12" fill="#eceff1" stroke="#37474f" stroke-width="2"/>
+  <rect x="352" y="182" width="106" height="78" fill="#263238"/>
+  <polyline points="355,240 370,230 385,234 400,222 415,226 430,218 455,224" fill="none" stroke="#81d4fa" stroke-width="2"/>
+  <text x="405" y="278" text-anchor="middle" font-size="12" font-weight="bold">CoreS3 SE</text>
+
+  <!-- Unit RTC on Port A -->
+  <path d="M405,290 V318" stroke="#ef6c00" stroke-width="3" fill="none"/>
+  <text x="412" y="308" font-size="11" fill="#ef6c00">Port A（Grove）</text>
+  <rect x="360" y="318" width="90" height="32" rx="5" fill="#fff3e0" stroke="#ef6c00" stroke-width="2"/>
+  <text x="405" y="339" text-anchor="middle" font-size="12" font-weight="bold">Unit RTC</text>
+
+  <!-- USB -->
+  <line x1="230" y1="250" x2="340" y2="250" stroke="#333" stroke-width="3"/>
+  <text x="285" y="270" text-anchor="middle" font-size="11">USB-C</text>
+  <text x="285" y="285" text-anchor="middle" font-size="11" fill="#555">給電・書き込み</text>
+  <text x="292" y="300" text-anchor="middle" font-size="11" fill="#555">OTA は P4 の後</text>
+
+  <!-- WiFi -->
+  <g stroke="#7b1fa2" stroke-width="2" stroke-dasharray="6,4" fill="none">
+    <path d="M405,170 V112"/>
+    <path d="M135,170 V95 H420"/>
+  </g>
+  <text x="412" y="145" font-size="11" fill="#7b1fa2">Wi-Fi</text>
+  <text x="145" y="90" font-size="11" fill="#7b1fa2">ブラウザで閲覧だけ（設定は本体の画面で）</text>
+
+  <!-- Hub -->
+  <rect x="560" y="200" width="140" height="70" rx="6" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+  <text x="630" y="226" text-anchor="middle" font-weight="bold">ハブ</text>
+  <text x="630" y="244" text-anchor="middle" font-size="11">ADA-2717 + 端子台 ×6</text>
+  <text x="630" y="261" text-anchor="middle" font-size="11" fill="#555">T0 / T1 を使う（試験）</text>
+  <line x1="470" y1="235" x2="560" y2="235" stroke="#6a1b9a" stroke-width="3"/>
+  <text x="515" y="228" text-anchor="middle" font-size="11" fill="#6a1b9a">M-Bus 5 本</text>
+
+  <!-- SENSEVAL pair, side by side -->
+  <rect x="820" y="150" width="210" height="110" rx="8" fill="none" stroke="#1565c0" stroke-dasharray="4,3"/>
+  <text x="925" y="142" text-anchor="middle" font-size="11" fill="#1565c0">同じ場所に並べて比べる</text>
+  <rect x="840" y="180" width="70" height="60" rx="6" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>
+  <text x="875" y="207" text-anchor="middle" font-size="11" font-weight="bold">SENSEVAL</text>
+  <text x="875" y="225" text-anchor="middle" font-size="12">#1</text>
+  <rect x="940" y="180" width="70" height="60" rx="6" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>
+  <text x="975" y="207" text-anchor="middle" font-size="11" font-weight="bold">SENSEVAL</text>
+  <text x="975" y="225" text-anchor="middle" font-size="12">#2</text>
+
+  <!-- T0 short -->
+  <path d="M700,220 H760 V200 H840" fill="none" stroke="#ef6c00" stroke-width="3"/>
+  <text x="730" y="186" text-anchor="middle" font-size="11" fill="#ef6c00">T0: 被覆線 約 20 cm（比較用）</text>
+
+  <!-- T1 long: 0.5sq 3 m - splice - grove half -->
+  <g fill="none" stroke="#9e9e9e" stroke-width="5">
+    <path d="M700,255 H720 V380"/>
+    <path d="M720,380 c0,40 60,40 60,0 c0,-40 60,-40 60,0 c0,40 60,40 60,0 c0,-40 60,-40 60,0"/>
+    <path d="M960,380 V331"/>
+  </g>
+  <circle cx="960" cy="325" r="6" fill="#fff" stroke="#c62828" stroke-width="2"/>
+  <path d="M960,319 V285 H975 V240" fill="none" stroke="#ef6c00" stroke-width="3"/>
+  <text x="840" y="440" text-anchor="middle" font-size="12">T1: 手持ちの 0.5sq 4 芯 3 m（試験用）</text>
+  <text x="840" y="458" text-anchor="middle" font-size="11" fill="#555">ハブ側は端子台に直接。センサ側は被覆線と切り継ぐ</text>
+  <text x="840" y="476" text-anchor="middle" font-size="11" fill="#555">ハブのプルアップは T0・T1 とも本番と同じ 2.2 kΩ</text>
+  <text x="972" y="345" font-size="11" fill="#c62828">はんだ + 熱収縮</text>
+
+  <!-- color map -->
+  <rect x="40" y="370" width="565" height="176" rx="6" fill="#fafafa" stroke="#bbb"/>
+  <text x="52" y="392" font-weight="bold" font-size="12">端子台 ← SENSEVAL のピン（色は T0 の被覆線 ／ T1 の 4 芯）</text>
+  <text x="52" y="414" font-size="12">3（Vk）← 1 番 VDD：赤 ／ 赤　　G ← 13 番 GND：黒 ／ 黒</text>
+  <text x="52" y="434" font-size="12">D（SDA）← 21 番：黄 ／ 白　　C（SCL）← 20 番：白 ／ 緑</text>
+  <text x="52" y="454" font-size="11" fill="#555">切り継ぎは同じ対応で（被覆線の黄 → 4 芯の白、白 → 緑）。4 芯の並び順は切り口で確かめる</text>
+  <text x="52" y="474" font-size="11" fill="#555">SENSEVAL に載るのは SHT40 と 100 nF だけ（LDO・プルアップなし。Sensirion の回路図）</text>
+  <text x="52" y="494" font-size="11" fill="#c62828">SHT40 の載った基板なので、無洗浄のフラックスで付け、洗わない（SPEC §3.4）</text>
+  <text x="52" y="512" font-size="11" fill="#555">足すたびに電源を切ってからつなぐ（SPEC §3.3 の手順 7）</text>
+  <text x="52" y="532" font-size="11" fill="#555">Low 0.4 V のときの電流は 2.23 mA（本番と同じ。SPEC D3）</text>
+
+  <!-- swap note -->
+  <rect x="40" y="560" width="980" height="66" rx="6" fill="#e8f5e9" stroke="#2e7d32"/>
+  <text x="52" y="582" font-size="12">フレキが届いたら置き換える: SENSEVAL → センサフレキ + ホルダ。ハブも抵抗もそのまま使う。</text>
+  <text x="52" y="600" font-size="12">どちらも SHT40 と 0.1 µF だけなので、ファームのドライバも配線の形も変えない。</text>
+  <text x="52" y="618" font-size="12">替える前に、センサを外したケーブルの遠端で 3–G・D–G・C–G が約 3.3 V であることを測る（SPEC §3.3 の手順 7）。</text>
+</svg>
