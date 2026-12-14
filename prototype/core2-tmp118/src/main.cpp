@@ -1,6 +1,6 @@
 // TMP118 (TI) on Core2 Port A: SDA = G32, SCL = G33. Pull-ups to 3.3 V are on the sensor side.
 // Temp_Result is register 0x00, 16-bit two's complement, 1/128 degC per LSB (datasheet SNIS237A 7.3.1).
-// BtnA: clear min/max. BtnB: digital <-> 24 h graph. Serial "T2026-12-14 15:30:00" sets the RTC.
+// BtnA: clear min/max. BtnB: digital -> 30 min -> 12 h -> 48 h graph -> digital. Serial "T2026-12-14 15:30:00" sets the RTC.
 // Every minute one row goes to /LOG/YYYYMMDD.CSV (or /LOG/NOTIME.CSV while the clock is not set).
 #include <M5Unified.h>
 #include <SD.h>
@@ -14,17 +14,35 @@ static const float BAND_LO = 25, BAND_HI = 30;  // comfort band drawn on the gra
 static uint8_t addr;
 static float tmin = 1e9, tmax = -1e9;
 static uint32_t since;
-static bool graph;
+static int view;  // 0 = digital, 1.. = SCALES[view - 1]
 static bool sd_ok;
 static const char* sd_msg = "SD --";
 static uint32_t graph_drawn;  // 0 = redraw the graph now
 
-// One minute of samples, and the last 24 h of minutes for the graph (NAN = no data).
+// One minute of samples, accumulated for the log row.
 static float acc_sum, acc_min, acc_max;
 static int acc_n;
 static uint32_t minute_start;
-static float hist_min[1440], hist_max[1440];
-static int hist_head;  // index of the oldest minute
+
+// History for the graph, NAN = no data. Lost at power-off (the log on the SD card stays).
+struct Ring {
+  float* v;
+  int n;
+  int head;  // the oldest sample
+  void push(float t) { v[head] = t; head = (head + 1) % n; }
+  float back(int age) const { return v[(head + n - 1 - age) % n]; }  // age 0 = newest
+};
+static float sec_buf[1800], min_buf[2880];
+static Ring secs{sec_buf, 1800, 0};  // every second, 30 min
+static Ring mins{min_buf, 2880, 0};  // mean of every minute, 48 h
+
+struct Scale {
+  const Ring* r;
+  int count;  // newest samples shown across the graph
+  const char* left;
+  const char* mid;
+};
+static const Scale SCALES[] = {{&secs, 1800, "-30m", "-15m"}, {&mins, 720, "-12h", "-6h"}, {&mins, 2880, "-48h", "-24h"}};
 
 static bool read_reg(uint8_t a, uint8_t reg, uint16_t* v) {
   Wire.beginTransmission(a);
@@ -123,9 +141,7 @@ static void log_minute(float mean, float mn, float mx, int n) {
 
 static void close_minute() {
   float mean = acc_n ? acc_sum / acc_n : NAN;
-  hist_min[hist_head] = acc_n ? acc_min : NAN;
-  hist_max[hist_head] = acc_n ? acc_max : NAN;
-  hist_head = (hist_head + 1) % 1440;
+  mins.push(mean);
   if (acc_n) log_minute(mean, acc_min, acc_max, acc_n);
   acc_sum = 0; acc_n = 0; acc_min = 1e9; acc_max = -1e9;
 }
@@ -165,45 +181,47 @@ static void show_digital(const char* big, uint16_t color, const char* line) {
   d.drawString(line, 160, 210);
 }
 
-// Last 24 h, one column per 5 minutes, drawn as the min-max range of those minutes.
-static void show_graph() {
+// A line through the mean of the samples in each pixel column. No data breaks the line.
+static void show_graph(const Scale& sc) {
   auto& d = M5.Display;
-  const int x0 = 30, y0 = 38, w = 288, h = 176;
-  float lo = 1e9, hi = -1e9;
-  for (int i = 0; i < 1440; ++i)
-    if (!isnan(hist_min[i])) { lo = std::min(lo, hist_min[i]); hi = std::max(hi, hist_max[i]); }
-  if (lo > hi) { lo = BAND_LO; hi = BAND_HI; }
-  lo = floorf(lo) - 1;
-  hi = ceilf(hi) + 1;
-  auto ypix = [&](float t) { return y0 + h - (int)((t - lo) / (hi - lo) * h); };
+  const int x0 = 30, y0 = 46, w = 288, h = 168;
+  const float lo = 0, hi = 50;  // fixed scale, degC
+  auto ypix = [&](float t) { return y0 + h - (int)((std::min(std::max(t, lo), hi) - lo) / (hi - lo) * h); };
 
   d.fillRect(0, y0, 320, h + 26, TFT_BLACK);
-  int b0 = ypix(std::min(std::max(BAND_HI, lo), hi)), b1 = ypix(std::min(std::max(BAND_LO, lo), hi));
-  if (b1 > b0) d.fillRect(x0, b0, w, b1 - b0, 0x0200);  // comfort band, dark green
+  d.fillRect(x0, ypix(BAND_HI), w, ypix(BAND_LO) - ypix(BAND_HI), 0x0200);  // comfort band, dark green
   d.setFont(&fonts::Font0);
   d.setTextColor(TFT_DARKGREY, TFT_BLACK);
   d.setTextDatum(middle_right);
-  int step = (hi - lo) > 8 ? 2 : 1;
-  for (int t = (int)lo; t <= (int)hi; t += step) {
+  d.setTextSize(2);
+  for (int t = 0; t <= 50; t += 10) {
     d.drawFastHLine(x0, ypix(t), w, 0x2104);
     char s[8];
     snprintf(s, sizeof s, "%d", t);
     d.drawString(s, x0 - 3, ypix(t));
   }
+  int px = -1, py = 0;
   for (int x = 0; x < w; ++x) {
-    float mn = 1e9, mx = -1e9;
-    for (int m = x * 1440 / w; m < (x + 1) * 1440 / w; ++m) {
-      int i = (hist_head + m) % 1440;
-      if (!isnan(hist_min[i])) { mn = std::min(mn, hist_min[i]); mx = std::max(mx, hist_max[i]); }
+    float sum = 0;
+    int n = 0;
+    for (int k = x * sc.count / w; k < (x + 1) * sc.count / w; ++k) {  // k = 0 is the oldest shown
+      float t = sc.r->back(sc.count - 1 - k);
+      if (!isnan(t)) { sum += t; n++; }
     }
-    if (mn <= mx) d.drawFastVLine(x0 + x, ypix(mx), std::max(1, ypix(mn) - ypix(mx)), TFT_CYAN);
+    if (!n) { px = -1; continue; }
+    int y = ypix(sum / n);
+    if (px < 0) d.fillCircle(x0 + x, y, 1, TFT_CYAN);
+    else d.drawWideLine(px, py, x0 + x, y, 1, TFT_CYAN);
+    px = x0 + x;
+    py = y;
   }
   d.setTextDatum(top_left);
-  d.drawString("-24h", x0, y0 + h + 6);
+  d.drawString(sc.left, x0, y0 + h + 6);
   d.setTextDatum(top_center);
-  d.drawString("-12h", x0 + w / 2, y0 + h + 6);
+  d.drawString(sc.mid, x0 + w / 2, y0 + h + 6);
   d.setTextDatum(top_right);
   d.drawString("now", x0 + w, y0 + h + 6);
+  d.setTextSize(1);
 }
 
 void setup() {
@@ -211,10 +229,38 @@ void setup() {
   Serial.begin(115200);
   M5.Display.fillScreen(TFT_BLACK);
   Wire.begin(M5.Ex_I2C.getSDA(), M5.Ex_I2C.getSCL(), 100000);
-  for (int i = 0; i < 1440; ++i) hist_min[i] = hist_max[i] = NAN;
+  for (float& t : sec_buf) t = NAN;
+  for (float& t : min_buf) t = NAN;
   acc_min = 1e9; acc_max = -1e9;
   sd_begin();
   since = minute_start = millis();
+}
+
+// One reading per tick. NAN while the sensor is missing, unreadable, or before its first conversion.
+static float read_temp(const char** err) {
+  uint16_t cfg, raw;
+  *err = nullptr;
+  if (!addr) {
+    addr = find_sensor();
+    if (addr && configure(addr)) return NAN;  // first result is not ready yet; read on the next tick
+    addr = 0;
+    *err = "no sensor on Port A";
+    Serial.print("no sensor. PortA:");
+    for (uint8_t a = 8; a < 0x78; ++a) { Wire.beginTransmission(a); if (Wire.endTransmission() == 0) Serial.printf(" %02X", a); }
+    Serial.print("  internal:");
+    for (uint8_t a = 8; a < 0x78; ++a) if (M5.In_I2C.scanID(a)) Serial.printf(" %02X", a);
+    Serial.println();
+    return NAN;
+  }
+  if (!read_reg(addr, 0x01, &cfg) || !read_reg(addr, 0x00, &raw)) {
+    addr = 0;
+    *err = "read error";
+    Serial.println("read error");
+    return NAN;
+  }
+  // The sensor lost power and reset on its own: its result reads 0 degC until the first conversion.
+  if ((cfg & CFG_MASK) != (CFG & CFG_MASK)) { configure(addr); return NAN; }
+  return (int16_t)raw / 128.0f;
 }
 
 void loop() {
@@ -222,51 +268,34 @@ void loop() {
   M5.update();
   set_clock_from_serial();
   if (M5.BtnA.wasPressed()) { tmin = 1e9; tmax = -1e9; since = millis(); }
-  if (M5.BtnB.wasPressed()) { graph = !graph; M5.Display.fillScreen(TFT_BLACK); next = 0; graph_drawn = 0; }
+  if (M5.BtnB.wasPressed()) { view = (view + 1) % 4; M5.Display.fillScreen(TFT_BLACK); graph_drawn = 0; }  // redraws on the next tick
   if ((int32_t)(millis() - next) < 0) return;
   next = millis() + 1000;
   if (millis() - minute_start >= 60000) { minute_start += 60000; close_minute(); }
 
+  const char* err;
+  float t = read_temp(&err);
+  secs.push(t);
+  if (!isnan(t)) {
+    acc_sum += t; acc_n++;
+    acc_min = std::min(acc_min, t); acc_max = std::max(acc_max, t);
+    tmin = std::min(tmin, t); tmax = std::max(tmax, t);
+    Serial.printf("%lu,%.3f\n", millis() / 1000, t);
+  }
+  if (view) {
+    char top[24] = "";
+    if (err) snprintf(top, sizeof top, "%s", err);
+    else if (!isnan(t)) snprintf(top, sizeof top, "%.2f C", t);
+    header(top);
+    if (graph_drawn == 0 || millis() - graph_drawn > 10000) { graph_drawn = millis() | 1; show_graph(SCALES[view - 1]); }
+    return;
+  }
+  header("");
+  if (err) { show_digital("----", TFT_RED, err); return; }
+  if (isnan(t)) return;  // waiting for the first conversion
   char big[16], line[64];
-  uint16_t cfg, raw;
-  if (!addr) {
-    addr = find_sensor();
-    if (addr && configure(addr)) return;  // first result is not ready yet; read on the next tick
-    addr = 0;
-    header("TMP118");
-    if (!graph) show_digital("----", TFT_RED, "no sensor on Port A");
-    Serial.print("no sensor. PortA:");
-    for (uint8_t a = 8; a < 0x78; ++a) { Wire.beginTransmission(a); if (Wire.endTransmission() == 0) Serial.printf(" %02X", a); }
-    Serial.print("  internal:");
-    for (uint8_t a = 8; a < 0x78; ++a) if (M5.In_I2C.scanID(a)) Serial.printf(" %02X", a);
-    Serial.println();
-    return;
-  }
-  if (!read_reg(addr, 0x01, &cfg) || !read_reg(addr, 0x00, &raw)) {
-    addr = 0;
-    header("TMP118");
-    if (!graph) show_digital("----", TFT_RED, "read error");
-    Serial.println("read error");
-    return;
-  }
-  // The sensor lost power and reset on its own: its result reads 0 degC until the first conversion.
-  if ((cfg & CFG_MASK) != (CFG & CFG_MASK)) { configure(addr); return; }
-  float t = (int16_t)raw / 128.0f;
-
-  acc_sum += t; acc_n++;
-  acc_min = std::min(acc_min, t); acc_max = std::max(acc_max, t);
-  tmin = std::min(tmin, t); tmax = std::max(tmax, t);
   uint32_t m = (millis() - since) / 60000;
   snprintf(big, sizeof big, "%.2f", t);
   snprintf(line, sizeof line, "min %.2f  max %.2f  %luh%02lum", tmin, tmax, m / 60, m % 60);
-  if (graph) {
-    char top[16];
-    snprintf(top, sizeof top, "%.2f C", t);
-    header(top);
-    if (graph_drawn == 0 || millis() - graph_drawn > 10000) { graph_drawn = millis() | 1; show_graph(); }
-  } else {
-    header("");
-    show_digital(big, TFT_WHITE, line);
-  }
-  Serial.printf("%lu,%.3f\n", millis() / 1000, t);
+  show_digital(big, TFT_WHITE, line);
 }
