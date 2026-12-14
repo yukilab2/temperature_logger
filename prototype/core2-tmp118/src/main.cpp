@@ -24,13 +24,14 @@ static float acc_sum, acc_min, acc_max;
 static int acc_n;
 static uint32_t minute_start;
 
-// History for the graph, NAN = no data. Lost at power-off (the log on the SD card stays).
+// History for the graph, NAN = no data. The minute history is refilled from the SD log at boot.
 struct Ring {
   float* v;
   int n;
   int head;  // the oldest sample
   void push(float t) { v[head] = t; head = (head + 1) % n; }
   float back(int age) const { return v[(head + n - 1 - age) % n]; }  // age 0 = newest
+  void set_back(int age, float t) { v[(head + n - 1 - age) % n] = t; }
 };
 static float sec_buf[1800], min_buf[2880];
 static Ring secs{sec_buf, 1800, 0};  // every second, 30 min
@@ -242,6 +243,44 @@ static void show_graph(const Scale& sc, float now) {
   d.setTextSize(1);
 }
 
+// Refill the 48 h graph from the per-minute log, so a restart does not wipe it.
+// The 30 min graph uses per-second readings, which are not logged; it fills again within 30 minutes.
+static void restore_history() {
+  m5::rtc_datetime_t dt;
+  if (!sd_ok || !clock_ok(&dt)) return;
+  struct tm now = {};
+  now.tm_year = dt.date.year - 1900;
+  now.tm_mon = dt.date.month - 1;
+  now.tm_mday = dt.date.date;
+  now.tm_hour = dt.time.hours;
+  now.tm_min = dt.time.minutes;
+  time_t t_now = mktime(&now);
+  int restored = 0;
+  for (int day = 2; day >= 0; --day) {  // 48 h can span three dates
+    time_t t = t_now - day * 86400;
+    struct tm d;
+    localtime_r(&t, &d);
+    char path[32];
+    snprintf(path, sizeof path, "/LOG/%04d%02d%02d.CSV", d.tm_year + 1900, d.tm_mon + 1, d.tm_mday);
+    File f = SD.open(path);
+    if (!f) continue;
+    while (f.available()) {
+      String line = f.readStringUntil('\n');
+      struct tm r = {};
+      float mean;
+      if (sscanf(line.c_str(), "%d-%d-%d %d:%d,%f", &r.tm_year, &r.tm_mon, &r.tm_mday, &r.tm_hour, &r.tm_min, &mean) != 6) continue;
+      r.tm_year -= 1900;
+      r.tm_mon -= 1;
+      long age = (long)(t_now - mktime(&r)) / 60;  // minutes before now
+      if (age < 0 || age >= mins.n) continue;
+      mins.set_back(age, mean);
+      restored++;
+    }
+    f.close();
+  }
+  Serial.printf("restored %d minutes from the log\n", restored);
+}
+
 void setup() {
   M5.begin();
   Serial.begin(115200);
@@ -251,6 +290,7 @@ void setup() {
   for (float& t : min_buf) t = NAN;
   acc_min = 1e9; acc_max = -1e9;
   sd_begin();
+  restore_history();
   since = minute_start = millis();
 }
 
