@@ -86,6 +86,18 @@ static void set_clock_from_serial() {
     if (c != '\n' && c != '\r') { if (len < (int)sizeof buf - 1) buf[len++] = c; continue; }
     buf[len] = 0;
     len = 0;
+    if (strcmp(buf, "SHOT") == 0) {  // screen as raw RGB565 rows, read by the PC; see README
+      static uint16_t row[320];
+      Serial.printf("SHOT 320 240\n");
+      for (int y = 0; y < 240; ++y) { M5.Display.readRect(0, y, 320, 1, row); Serial.write((uint8_t*)row, sizeof row); }
+      continue;
+    }
+    if (strncmp(buf, "VIEW", 4) == 0) {  // same as pressing BtnB until that screen: 0 digital, 1-3 graphs
+      view = atoi(buf + 4) % 4;
+      M5.Display.fillScreen(TFT_BLACK);
+      graph_drawn = 0;
+      continue;
+    }
     if (strcmp(buf, "FORMAT-SD") == 0) {  // sent from the PC; see README
       Serial.println("formatting SD if it has no FAT volume...");
       SD.end();
@@ -182,14 +194,15 @@ static void show_digital(const char* big, uint16_t color, const char* line) {
 }
 
 // A line through the mean of the samples in each pixel column. No data breaks the line.
-static void show_graph(const Scale& sc) {
+// The line ends at `now` (the latest reading), so it meets the value shown in the header.
+static void show_graph(const Scale& sc, float now) {
   auto& d = M5.Display;
   const int x0 = 30, y0 = 46, w = 288, h = 168;
   const float lo = 0, hi = 50;  // fixed scale, degC
   auto ypix = [&](float t) { return y0 + h - (int)((std::min(std::max(t, lo), hi) - lo) / (hi - lo) * h); };
 
   d.fillRect(0, y0, 320, h + 26, TFT_BLACK);
-  d.fillRect(x0, ypix(BAND_HI), w, ypix(BAND_LO) - ypix(BAND_HI), 0x0200);  // comfort band, dark green
+  d.fillRect(x0, ypix(BAND_HI), w, ypix(BAND_LO) - ypix(BAND_HI), d.color565(0, 40, 0));  // comfort band, faint green
   d.setFont(&fonts::Font0);
   d.setTextColor(TFT_DARKGREY, TFT_BLACK);
   d.setTextDatum(middle_right);
@@ -210,10 +223,15 @@ static void show_graph(const Scale& sc) {
     }
     if (!n) { px = -1; continue; }
     int y = ypix(sum / n);
-    if (px < 0) d.fillCircle(x0 + x, y, 1, TFT_CYAN);
-    else d.drawWideLine(px, py, x0 + x, y, 1, TFT_CYAN);
+    if (px < 0) d.fillCircle(x0 + x, y, 1, TFT_YELLOW);  // a lone point would be invisible as one pixel
+    else d.drawLine(px, py, x0 + x, y, TFT_YELLOW);
     px = x0 + x;
     py = y;
+  }
+  if (!isnan(now)) {
+    int y = ypix(now);
+    if (px < 0) d.fillCircle(x0 + w - 1, y, 1, TFT_YELLOW);
+    else d.drawLine(px, py, x0 + w - 1, y, TFT_YELLOW);
   }
   d.setTextDatum(top_left);
   d.drawString(sc.left, x0, y0 + h + 6);
@@ -287,7 +305,7 @@ void loop() {
     if (err) snprintf(top, sizeof top, "%s", err);
     else if (!isnan(t)) snprintf(top, sizeof top, "%.2f C", t);
     header(top);
-    if (graph_drawn == 0 || millis() - graph_drawn > 10000) { graph_drawn = millis() | 1; show_graph(SCALES[view - 1]); }
+    if (graph_drawn == 0 || millis() - graph_drawn > 10000) { graph_drawn = millis() | 1; show_graph(SCALES[view - 1], t); }
     return;
   }
   header("");
