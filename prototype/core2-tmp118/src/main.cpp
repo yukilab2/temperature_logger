@@ -1,6 +1,6 @@
 // TMP118 (TI) on Core2 Port A: SDA = G32, SCL = G33. Pull-ups to 3.3 V are on the sensor side.
 // Temp_Result is register 0x00, 16-bit two's complement, 1/128 degC per LSB (datasheet SNIS237A 7.3.1).
-// BtnA: clear min/max. BtnB: digital -> 30 min -> 12 h -> 48 h graph -> digital. Serial "T2026-12-14 15:30:00" sets the RTC.
+// BtnA: graph axis 20-40 <-> 0-50 degC. BtnB: digital -> 30 min -> 12 h -> 48 h graph -> digital. BtnC: clear min/max. Serial "T2026-12-14 15:30:00" sets the RTC.
 // Every minute one row goes to /LOG/YYYYMMDD.CSV (or /LOG/NOTIME.CSV while the clock is not set).
 #include <M5Unified.h>
 #include <SD.h>
@@ -15,6 +15,13 @@ static uint8_t addr;
 static float tmin = 1e9, tmax = -1e9;
 static uint32_t since;
 static int view;  // 0 = digital, 1.. = SCALES[view - 1]
+
+struct Axis {
+  float lo, hi;  // degC
+  int step;      // between labelled grid lines
+};
+static const Axis AXES[] = {{20, 40, 5}, {0, 50, 10}};
+static int axis;  // index into AXES; 20-40 after boot
 static bool sd_ok;
 static const char* sd_msg = "SD --";
 static uint32_t graph_drawn;  // 0 = redraw the graph now
@@ -91,6 +98,11 @@ static void set_clock_from_serial() {
       static uint16_t row[320];
       Serial.printf("SHOT 320 240\n");
       for (int y = 0; y < 240; ++y) { M5.Display.readRect(0, y, 320, 1, row); Serial.write((uint8_t*)row, sizeof row); }
+      continue;
+    }
+    if (strcmp(buf, "AXIS") == 0) {  // same as BtnA
+      axis = (axis + 1) % 2;
+      graph_drawn = 0;
       continue;
     }
     if (strncmp(buf, "VIEW", 4) == 0) {  // same as pressing BtnB until that screen: 0 digital, 1-3 graphs
@@ -199,7 +211,7 @@ static void show_digital(const char* big, uint16_t color, const char* line) {
 static void show_graph(const Scale& sc, float now) {
   auto& d = M5.Display;
   const int x0 = 30, y0 = 46, w = 288, h = 168;
-  const float lo = 0, hi = 50;  // fixed scale, degC
+  const float lo = AXES[axis].lo, hi = AXES[axis].hi;
   auto ypix = [&](float t) { return y0 + h - (int)((std::min(std::max(t, lo), hi) - lo) / (hi - lo) * h); };
 
   d.fillRect(0, y0, 320, h + 26, TFT_BLACK);
@@ -208,7 +220,7 @@ static void show_graph(const Scale& sc, float now) {
   d.setTextColor(TFT_DARKGREY, TFT_BLACK);
   d.setTextDatum(middle_right);
   d.setTextSize(2);
-  for (int t = 0; t <= 50; t += 10) {
+  for (int t = lo; t <= hi; t += AXES[axis].step) {
     d.drawFastHLine(x0, ypix(t), w, 0x2104);
     char s[8];
     snprintf(s, sizeof s, "%d", t);
@@ -325,7 +337,8 @@ void loop() {
   static uint32_t next;
   M5.update();
   set_clock_from_serial();
-  if (M5.BtnA.wasPressed()) { tmin = 1e9; tmax = -1e9; since = millis(); }
+  if (M5.BtnA.wasPressed()) { axis = (axis + 1) % 2; graph_drawn = 0; }
+  if (M5.BtnC.wasPressed()) { tmin = 1e9; tmax = -1e9; since = millis(); }
   if (M5.BtnB.wasPressed()) { view = (view + 1) % 4; M5.Display.fillScreen(TFT_BLACK); graph_drawn = 0; }  // redraws on the next tick
   if ((int32_t)(millis() - next) < 0) return;
   next = millis() + 1000;

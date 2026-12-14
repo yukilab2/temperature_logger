@@ -1,9 +1,11 @@
 """Grab the Core2 screen over serial and save it as PNG.
 
-Usage: python3 shot.py PORT OUTPREFIX WAIT_S VIEW...
+Usage: python3 shot.py PORT OUTPREFIX WAIT_S ARG...
 
 Opening the port resets the Core2, so everything runs in one session:
-wait WAIT_S seconds for data, then capture each VIEW (0 digital, 1-3 graphs).
+print the boot output for WAIT_S seconds, then go through each ARG.
+A digit captures that view (0 digital, 1-3 graphs); any other word, such as
+AXIS, is sent as a serial command and added to the names of later files.
 """
 import sys
 import time
@@ -13,16 +15,24 @@ from PIL import Image
 
 
 def main():
-    """Wait, then for each VIEW send VIEW and SHOT and save OUTPREFIX<view>.png."""
+    """Print the boot output, then capture views and send commands in ARG order."""
     port, prefix, wait = sys.argv[1], sys.argv[2], float(sys.argv[3])
     s = serial.Serial()
     s.port, s.baudrate, s.timeout, s.dtr, s.rts = port, 115200, 20, False, False
     s.open()
-    time.sleep(wait)
-    for view in sys.argv[4:]:
-        s.write(f"VIEW{view}\n".encode())
+    end = time.time() + wait
+    while time.time() < end:
+        line = s.readline().decode(errors="replace").rstrip()
+        if line and not line.startswith("log "):
+            print(line)
+    for arg in sys.argv[4:]:
+        if not arg.isdigit():
+            s.write(f"{arg}\n".encode())
+            prefix += arg.lower() + "-"
+            continue
+        s.write(f"VIEW{arg}\n".encode())
         time.sleep(2.5)
-        shot(s, f"{prefix}{view}.png")
+        shot(s, f"{prefix}{arg}.png")
 
 
 def shot(s, out):
