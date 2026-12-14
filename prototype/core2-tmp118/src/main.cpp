@@ -7,22 +7,34 @@ static uint8_t addr;
 static float tmin = 1e9, tmax = -1e9;
 static uint32_t since;
 
-static uint8_t find_sensor() {
-  for (uint8_t a = 0x48; a <= 0x4B; ++a) {  // TMP118A..D
-    Wire.beginTransmission(a);
-    if (Wire.endTransmission() == 0) return a;
-  }
-  return 0;
+static const uint16_t CFG = 0x0048;  // 1 Hz, 8x averaging (Configuration register 0x01, SNIS237A 8.1.2)
+static const uint16_t CFG_MASK = 0x00CC;  // Conversion_Rate and AVG bits
+
+static bool read_reg(uint8_t a, uint8_t reg, uint16_t* v) {
+  Wire.beginTransmission(a);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(a, (uint8_t)2) != 2) return false;
+  uint16_t msb = Wire.read();
+  uint16_t lsb = Wire.read();
+  *v = (msb << 8) | lsb;
+  return true;
 }
 
-static bool read_temp(float* t) {
-  Wire.beginTransmission(addr);
-  Wire.write(0x00);
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom(addr, (uint8_t)2) != 2) return false;
-  int16_t raw = (int16_t)((Wire.read() << 8) | Wire.read());
-  *t = raw / 128.0f;
-  return true;
+static bool configure(uint8_t a) {
+  Wire.beginTransmission(a);
+  Wire.write(0x01);
+  Wire.write(CFG >> 8);
+  Wire.write(CFG & 0xFF);
+  return Wire.endTransmission() == 0;
+}
+
+static uint8_t find_sensor() {
+  for (uint8_t a = 0x48; a <= 0x4B; ++a) {  // TMP118A..D
+    uint16_t id;
+    if (read_reg(a, 0x0B, &id) && (id >> 4) == 0x118) return a;  // Device_ID DID[11:0] = 118h
+  }
+  return 0;
 }
 
 static void show(const char* big, uint16_t color, const char* line) {
@@ -57,8 +69,11 @@ void loop() {
 
   char big[16], line[64];
   float t;
-  if (!addr) addr = find_sensor();
+  uint16_t cfg, raw;
   if (!addr) {
+    addr = find_sensor();
+    if (addr && configure(addr)) return;  // first result is not ready yet; read on the next tick
+    addr = 0;
     show("----", TFT_RED, "no sensor on Port A");
     Serial.print("no sensor. PortA:");
     for (uint8_t a = 8; a < 0x78; ++a) { Wire.beginTransmission(a); if (Wire.endTransmission() == 0) Serial.printf(" %02X", a); }
@@ -67,7 +82,12 @@ void loop() {
     Serial.println();
     return;
   }
-  if (!read_temp(&t)) { addr = 0; show("----", TFT_RED, "read error"); Serial.println("read error"); return; }
+  if (!read_reg(addr, 0x01, &cfg) || !read_reg(addr, 0x00, &raw)) {
+    addr = 0; show("----", TFT_RED, "read error"); Serial.println("read error"); return;
+  }
+  // The sensor lost power and reset on its own: its result reads 0 degC until the first conversion.
+  if ((cfg & CFG_MASK) != (CFG & CFG_MASK)) { configure(addr); return; }
+  t = (int16_t)raw / 128.0f;
 
   if (t < tmin) tmin = t;
   if (t > tmax) tmax = t;
