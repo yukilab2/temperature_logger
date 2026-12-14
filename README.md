@@ -5,8 +5,12 @@ M5Stack と小型の温度センサで、かごごとの温度を画面に出し
 
 ## いまの状態
 
-- `prototype/core2-tmp118/`: 動いている試作。Core2 + TMP118 で 1 点の温度を表示する。
-- 本番（CoreS3 SE + SHT40 × 5 点 + 手組みの I2C ハブ）の仕様書・部品表・配線図は、レビューの反映が済んだら追加します。
+- `prototype/core2-tmp118/`: 動いている試作。Core2 + TMP118 で 1 点の温度を画面に出し、microSD に 1 分ごとに記録する。
+  使い方は [prototype/core2-tmp118/README.md](prototype/core2-tmp118/README.md)。
+
+  ![試作の 12 時間グラフ](prototype/core2-tmp118/img/12h.png)
+
+- 本番（CoreS3 SE + SHT40 × 5 点 + 手組みの I2C ハブ）: 仕様書は [SPEC.md](SPEC.md)、部品表は [ITEMS.csv](ITEMS.csv)、図は [docs/](docs/)。
 
 ## ライセンス
 
