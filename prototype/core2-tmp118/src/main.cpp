@@ -481,6 +481,7 @@ void setup() {
   pinMode(heat_pin, OUTPUT);
   digitalWrite(heat_pin, LOW);
   heat_load();
+  if (M5.Power.getType() == m5::Power_Class::pmic_axp2101) M5.Power.Axp2101.setAdcState(true);  // includes the die temperature
   Serial.begin(115200);
   M5.Display.fillScreen(TFT_BLACK);
   Wire.begin(M5.Ex_I2C.getSDA(), M5.Ex_I2C.getSCL(), 100000);
@@ -493,12 +494,15 @@ void setup() {
   web.on("/", [] { web.send(200, "text/html; charset=utf-8", GRAPH_HTML); });
   web.on("/api", [] {
     m5::rtc_datetime_t dt;
-    char time[24] = "null", temp[16] = "null", mn[16] = "null", mx[16] = "null", body[400];
+    char time[24] = "null", temp[16] = "null", mn[16] = "null", mx[16] = "null", imu[16] = "null", pmic[16] = "null", body[512];
     if (clock_ok(&dt)) snprintf(time, sizeof time, "\"%04d-%02d-%02d %02d:%02d:%02d\"", dt.date.year, dt.date.month, dt.date.date, dt.time.hours, dt.time.minutes, dt.time.seconds);
     if (!isnan(last_t)) snprintf(temp, sizeof temp, "%.3f", last_t);
     if (tmin <= tmax) { snprintf(mn, sizeof mn, "%.3f", tmin); snprintf(mx, sizeof mx, "%.3f", tmax); }  // no reading since the last clear yet: null
-    snprintf(body, sizeof body, "{\"time\": %s, \"temp\": %s, \"min\": %s, \"max\": %s, \"error\": %s%s%s, \"sd\": \"%s\", \"heat\": %s}\n",
-             time, temp, mn, mx, last_err ? "\"" : "", last_err ? last_err : "null", last_err ? "\"" : "", sd_msg, heat_json().c_str());
+    float it;  // inside the case: the IMU chip and the PMIC die
+    if (M5.Imu.getTemp(&it)) snprintf(imu, sizeof imu, "%.1f", it);
+    if (M5.Power.getType() == m5::Power_Class::pmic_axp2101) snprintf(pmic, sizeof pmic, "%.0f", M5.Power.Axp2101.getInternalTemperature());
+    snprintf(body, sizeof body, "{\"time\": %s, \"temp\": %s, \"min\": %s, \"max\": %s, \"error\": %s%s%s, \"sd\": \"%s\", \"heat\": %s, \"case\": {\"imu\": %s, \"pmic\": %s}}\n",
+             time, temp, mn, mx, last_err ? "\"" : "", last_err ? last_err : "null", last_err ? "\"" : "", sd_msg, heat_json().c_str(), imu, pmic);
     web.send(200, "application/json", body);
   });
   web.on("/api/clear", HTTP_POST, [] {  // min/max and the time since; the log and the graphs stay

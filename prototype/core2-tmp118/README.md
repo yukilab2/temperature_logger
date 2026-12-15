@@ -89,6 +89,8 @@ Wi-Fi は `uvx --from platformio pio device monitor` を開いて `SSID 名前` 
 | `http://mtemp.local/log/20261215.CSV` | その日のログファイル |
 
 - `temp` は最新の 1 秒の値。センサが読めないときは `null` で、理由が `error` に入る。
+- `case` は本体の中の温度。`pmic` は電源 IC（AXP2101）のチップの温度で、1 °C 刻み。自分の熱で周りより高く出る。
+  `imu` は IMU の温度。手元の Core2 V1.1 ではライブラリが IMU を見つけられず、`null` になる。
 - `min`・`max` は起動かリセットからの最低・最高。リセットは `curl -X POST http://mtemp.local/api/clear` かページのボタンで。記録とグラフは消えない。
 - `mtemp.local` で見つからないときは、シリアルの `WIFI` で出る IP アドレスを使う。
 - Mac で `mtemp.local` を使うと、名前を引くのに毎回 5 秒ほどかかる（`curl -4` でも同じ）。スクリプトで何度も読むなら、`WIFI` で出る IP アドレスを使う。
