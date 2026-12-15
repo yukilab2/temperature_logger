@@ -17,14 +17,16 @@ canvas{display:block;width:100%;height:60vh;touch-action:none}
 </style></head><body>
 <div id="now">--.-- °C</div>
 <div id="info" class="sub"></div>
+<div id="heat" class="sub"></div>
 <div id="ranges"></div>
+<div id="zones">快適域 </div>
 <button id="clear">最低・最高をリセット</button>
 <div id="stats"></div>
 <canvas id="c"></canvas>
 <div id="tip" class="sub">&nbsp;</div>
 <script>
 const RANGES = [[3, '3 時間', 30], [12, '12 時間', 120], [48, '48 時間', 360], [168, '7 日', 1440]];  // hours, label, tick minutes
-let range = RANGES[1], rows = [], now = null, cursor = null, busy = false, loaded = 0;
+let range = RANGES[1], rows = [], now = null, cursor = null, busy = false, loaded = 0, band = null;
 const files = {};  // day file -> text; past days never change, so only today's is fetched again
 const pad = n => String(n).padStart(2, '0');
 const fname = d => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.CSV`;
@@ -37,6 +39,20 @@ for (const r of RANGES) {
   b.onclick = () => { range = r; loaded = 0; draw(); tick(); };
   document.getElementById('ranges').append(b);
 }
+const ZONES = [['成鳥', 25, 30], ['雛', 28, 31]];  // starting points; the band is any two numbers
+for (const [name, lo, hi] of ZONES) {
+  const b = document.createElement('button');
+  b.textContent = `${name} ${lo}〜${hi}`;
+  b.onclick = () => setBand(lo, hi);
+  document.getElementById('zones').append(b);
+}
+const own = document.createElement('button');
+own.textContent = '数字で決める';
+own.onclick = () => {
+  const m = (prompt('快適域 下限-上限（°C、例 28-31）', band && band.join('-')) || '').match(/^\s*([\d.]+)\s*[-~〜]\s*([\d.]+)\s*$/);
+  if (m) setBand(+m[1], +m[2]);
+};
+document.getElementById('zones').append(own);
 
 async function tick() {
   if (busy) return;
@@ -46,6 +62,11 @@ async function tick() {
     document.getElementById('now').textContent = a.temp === null ? '--.-- °C' : a.temp.toFixed(2) + ' °C';
     document.getElementById('info').textContent = [a.time || '時刻未設定', a.error, a.sd,
       a.min === null ? '' : `起動かリセットから 最低 ${a.min.toFixed(2)} 最高 ${a.max.toFixed(2)}`].filter(Boolean).join('　');
+    const h = a.heat;
+    band = [h.lo, h.hi];
+    document.getElementById('heat').textContent = `保温電球 ${h.off ? '切（' + h.off + '）' : Math.round(h.duty * 100) + ' %'}　` +
+      `快適域 ${h.lo}〜${h.hi} °C（保温電球の目標 ${h.sp.toFixed(1)} °C、${h.limit.toFixed(1)} °C で切る）`;
+    for (const b of document.querySelectorAll('#zones button')) b.className = b.textContent.endsWith(` ${h.lo}〜${h.hi}`) ? 'on' : '';
     if (a.time) {
       const [d, t] = a.time.split(' '), [y, mo, da] = d.split('-'), [h, mi, s] = t.split(':');
       now = new Date(y, mo - 1, da, h, mi, s);
@@ -84,16 +105,16 @@ function draw() {
   c.width = W * dpr; c.height = H * dpr;
   const g = c.getContext('2d'), css = getComputedStyle(document.documentElement), col = k => css.getPropertyValue(k).trim();
   g.scale(dpr, dpr);
-  if (!now) return;
+  if (!now || !band) return;
   const t1 = +now, t0 = t1 - range[0] * 3600e3;
-  let lo = 25, hi = 30, out = 0;
-  for (const r of rows) { lo = Math.min(lo, r[2]); hi = Math.max(hi, r[3]); if (r[1] < 25 || r[1] > 30) out++; }
+  let [lo, hi] = band, out = 0;
+  for (const r of rows) { lo = Math.min(lo, r[2]); hi = Math.max(hi, r[3]); if (r[1] < band[0] || r[1] > band[1]) out++; }
   lo = Math.floor((lo - 0.5) / 5) * 5; hi = Math.ceil((hi + 0.5) / 5) * 5;
   const L = 34, R = 8, T = 8, B = 22;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
 
   g.fillStyle = col('--band');
-  g.fillRect(L, y(30), W - L - R, y(25) - y(30));
+  g.fillRect(L, y(band[1]), W - L - R, y(band[0]) - y(band[1]));
   g.font = '12px system-ui'; g.lineWidth = 1; g.strokeStyle = col('--grid'); g.fillStyle = col('--sub');
   const step = hi - lo <= 10 ? 1 : hi - lo <= 30 ? 5 : 10;
   g.textAlign = 'right'; g.textBaseline = 'middle';
@@ -120,7 +141,7 @@ function draw() {
   const stats = document.getElementById('stats');
   if (rows.length) {
     stats.textContent = `この範囲: 最低 ${Math.min(...rows.map(r => r[2])).toFixed(1)} °C　最高 ${Math.max(...rows.map(r => r[3])).toFixed(1)} °C　` +
-      `25〜30 °C の外 ${out} 分 / 記録 ${rows.length} 分`;
+      `${band[0]}〜${band[1]} °C の外 ${out} 分 / 記録 ${rows.length} 分`;
   } else stats.textContent = 'この範囲の記録はありません';
 
   const tip = document.getElementById('tip');
@@ -141,6 +162,13 @@ document.getElementById('clear').onclick = async () => {  // the log and the gra
   await fetch('/api/clear', {method: 'POST'});
   tick();
 };
+async function setBand(lo, hi) {
+  if (!confirm(`快適域を ${lo}〜${hi} °C にします。保温電球の目標は ${(lo + hi) / 2} °C、${hi + 3} °C で切ります`)) return;
+  const r = await fetch(`/api/heat?lo=${lo}&hi=${hi}`, {method: 'POST'});
+  if (!r.ok) alert('変えられません: ' + (await r.json()).error);
+  await tick();
+  draw();
+}
 c.onpointermove = c.onpointerdown = e => { cursor = e.offsetX; draw(); };
 c.onpointerleave = () => { cursor = null; draw(); };
 onresize = draw;

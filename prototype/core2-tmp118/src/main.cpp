@@ -4,12 +4,15 @@
 // Every minute one row goes to /LOG/YYYYMMDD.CSV (or /LOG/NOTIME.CSV while the clock is not set).
 // With Wi-Fi set over serial (SSID, PASS), http://mtemp.local/ shows a graph page, /api returns the reading as JSON
 // and /log/ serves the log files.
+// Heater: a bulb through an SSR on G27 (Core2) or G7 (CoreS3), time-proportional PI on the reading. The bulb is off
+// while the reading is missing or at the limit (comfort band top + 3). A 10 kOhm pull-down keeps it off while the pin floats in a reset.
 #include <ESPmDNS.h>
 #include <M5Unified.h>
 #include <Preferences.h>
 #include <SD.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_task_wdt.h>
 #include <uri/UriBraces.h>
 
 #include "graph_html.h"
@@ -18,7 +21,6 @@
 
 static const uint16_t CFG = 0x0048;       // 1 Hz, 8x averaging (Configuration register 0x01, SNIS237A 8.1.2)
 static const uint16_t CFG_MASK = 0x00CC;  // Conversion_Rate and AVG bits
-static const float BAND_LO = 25, BAND_HI = 30;  // comfort band drawn on the graph
 
 static uint8_t addr;
 static float tmin = 1e9, tmax = -1e9;
@@ -38,9 +40,33 @@ static float last_t = NAN;            // latest reading, for the HTTP API
 static const char* last_err = "starting";
 static WebServer web(80);
 
+// Saved in flash (namespace "heat") and changed from the web page, POST /api/heat or the serial HEAT command.
+// One comfort band [lo, hi] is drawn on the graphs and sets the bulb: target at its middle, off at hi + 3.
+struct HeatCfg {
+  float lo = 28, hi = 31;  // comfort band, degC. Chicks by default (adults 25-30), so a fresh device errs warm
+  float pb = 3;       // proportional band, degC: the P term alone gives 100 % at sp - pb
+  float ti = 10;      // integral time, minutes
+  float period = 20;  // one on/off cycle, seconds
+  float sp() const { return (lo + hi) / 2; }
+  float limit() const { return hi + 3; }
+};
+struct HeatParam {
+  const char* key;
+  float HeatCfg::*field;
+  float lo, hi;
+};
+static const HeatParam HEAT_PARAMS[] = {
+    {"lo", &HeatCfg::lo, 15, 34}, {"hi", &HeatCfg::hi, 16, 35}, {"pb", &HeatCfg::pb, 0.5, 10},
+    {"ti", &HeatCfg::ti, 1, 120}, {"period", &HeatCfg::period, 5, 600}};
+static HeatCfg hc;
+static int heat_pin;
+static float h_integ, h_duty, h_cycle_duty;  // 0..1
+static uint32_t h_cycle_start;
+static const char* h_off = "starting";  // why the bulb is held off; nullptr while the controller runs
+
 // One minute of samples, accumulated for the log row.
-static float acc_sum, acc_min, acc_max;
-static int acc_n;
+static float acc_sum, acc_min, acc_max, acc_duty;
+static int acc_n, acc_ticks;
 static uint32_t minute_start;
 
 // History for the graph, NAN = no data. The minute history is refilled from the SD log at boot.
@@ -118,6 +144,68 @@ static void wifi_begin() {
   WiFi.begin(ssid.c_str(), pass.c_str());
 }
 
+// Set one parameter of c from text. Returns why it was refused, or nullptr.
+static const char* heat_param(HeatCfg& c, const char* key, const char* val) {
+  for (const HeatParam& p : HEAT_PARAMS) {
+    if (strcmp(key, p.key)) continue;
+    char* end;
+    float v = strtof(val, &end);
+    if (end == val || *end) return "not a number";
+    c.*p.field = v;
+    return nullptr;
+  }
+  return "unknown key";
+}
+
+// Also checks what comes back from flash, so a blob from an older layout is not used.
+static const char* heat_check(const HeatCfg& c) {
+  for (const HeatParam& p : HEAT_PARAMS)
+    if (!(c.*p.field >= p.lo && c.*p.field <= p.hi)) return "value out of range";
+  return c.hi < c.lo + 1 ? "hi must be at least lo + 1" : nullptr;
+}
+
+static const char* heat_commit(const HeatCfg& c) {
+  if (const char* err = heat_check(c)) return err;
+  hc = c;
+  Preferences p;
+  p.begin("heat", false);
+  p.putBytes("cfg", &hc, sizeof hc);
+  p.end();
+  return nullptr;
+}
+
+static void heat_load() {
+  Preferences p;
+  p.begin("heat", true);
+  HeatCfg c;
+  if (p.isKey("cfg") && p.getBytesLength("cfg") == sizeof c && p.getBytes("cfg", &c, sizeof c) && !heat_check(c)) hc = c;
+  p.end();
+}
+
+static String heat_json() {
+  char s[240];
+  snprintf(s, sizeof s, "{\"lo\": %.1f, \"hi\": %.1f, \"sp\": %.2f, \"limit\": %.1f, \"duty\": %.3f, \"off\": %s%s%s, \"pb\": %.2f, \"ti\": %.1f, \"period\": %.0f}",
+           hc.lo, hc.hi, hc.sp(), hc.limit(), h_duty, h_off ? "\"" : "", h_off ? h_off : "null", h_off ? "\"" : "", hc.pb, hc.ti, hc.period);
+  return s;
+}
+
+// Once per reading (1 Hz). The integral is kept while the bulb is held off, so control resumes where it was.
+static void heat_step(float t) {
+  h_off = isnan(t) ? "no reading" : t >= hc.limit() ? "over limit" : nullptr;
+  if (h_off) { h_duty = 0; return; }
+  float e = (hc.sp() - t) / hc.pb, di = e / (hc.ti * 60);
+  float u = e + h_integ;
+  if ((u < 1 || di < 0) && (u > 0 || di > 0)) h_integ = constrain(h_integ + di, 0.f, 1.f);  // no wind-up while saturated
+  h_duty = constrain(e + h_integ, 0.f, 1.f);
+}
+
+// Every loop pass, so the on time is not rounded to whole seconds. A new duty starts with the next cycle.
+static void heat_output() {
+  uint32_t now = millis(), len = hc.period * 1000;
+  if (now - h_cycle_start >= len) { h_cycle_start = now; h_cycle_duty = h_duty; }
+  digitalWrite(heat_pin, !h_off && now - h_cycle_start < h_cycle_duty * len);
+}
+
 static void set_clock_from_serial() {
   static char buf[96];  // a WPA passphrase is up to 63 characters
   static int len;
@@ -177,6 +265,19 @@ static void set_clock_from_serial() {
       Serial.println("SCAN END");
       continue;
     }
+    if (strcmp(buf, "HEAT") == 0 || strncmp(buf, "HEAT ", 5) == 0) {  // "HEAT lo=28 hi=31" sets, "HEAT" shows
+      HeatCfg c = hc;
+      const char* err = nullptr;
+      for (char* kv = strtok(buf + 4, " "); kv && !err; kv = strtok(nullptr, " ")) {
+        char* eq = strchr(kv, '=');
+        if (!eq) { err = "use key=value"; break; }
+        *eq = 0;
+        err = heat_param(c, kv, eq + 1);
+      }
+      if (!err && buf[4]) err = heat_commit(c);
+      Serial.printf("HEAT %s%s\n", err ? "refused: " : "", err ? err : heat_json().c_str());
+      continue;
+    }
     if (strncmp(buf, "GET ", 4) == 0) {  // "GET name size", then exactly size bytes of /LOG/name
       char path[40];
       snprintf(path, sizeof path, "/LOG/%s", buf + 4);
@@ -218,7 +319,7 @@ static void sd_begin(bool format) {
 }
 
 // Append one row per minute. Open, write and close every time, so a power cut loses at most one row.
-static void log_minute(float mean, float mn, float mx, int n) {
+static void log_minute(float mean, float mn, float mx, int n, float duty) {
   if (!sd_ok) sd_begin();
   if (!sd_ok) return;
   m5::rtc_datetime_t dt;
@@ -226,16 +327,16 @@ static void log_minute(float mean, float mn, float mx, int n) {
   bool timed = clock_ok(&dt);
   if (timed) {
     snprintf(path, sizeof path, "/LOG/%04d%02d%02d.CSV", dt.date.year, dt.date.month, dt.date.date);
-    snprintf(row, sizeof row, "%04d-%02d-%02d %02d:%02d,%.3f,%.3f,%.3f,%d\n", dt.date.year, dt.date.month,
-             dt.date.date, dt.time.hours, dt.time.minutes, mean, mn, mx, n);
+    snprintf(row, sizeof row, "%04d-%02d-%02d %02d:%02d,%.3f,%.3f,%.3f,%d,%.0f\n", dt.date.year, dt.date.month,
+             dt.date.date, dt.time.hours, dt.time.minutes, mean, mn, mx, n, duty);
   } else {
     snprintf(path, sizeof path, "/LOG/NOTIME.CSV");
-    snprintf(row, sizeof row, "%lu,%.3f,%.3f,%.3f,%d\n", millis() / 1000, mean, mn, mx, n);
+    snprintf(row, sizeof row, "%lu,%.3f,%.3f,%.3f,%d,%.0f\n", millis() / 1000, mean, mn, mx, n, duty);
   }
   bool fresh = !SD.exists(path);
   File f = SD.open(path, FILE_APPEND);
   if (!f) { sd_ok = false; sd_msg = "SD write error"; Serial.printf("log FAILED open %s\n", path); return; }
-  if (fresh) f.print(timed ? "time,mean,min,max,n\n" : "uptime_s,mean,min,max,n\n");
+  if (fresh) f.print(timed ? "time,mean,min,max,n,duty_pct\n" : "uptime_s,mean,min,max,n,duty_pct\n");
   bool wrote = f.print(row) == strlen(row);
   f.close();
   sd_ok = wrote;
@@ -246,11 +347,11 @@ static void log_minute(float mean, float mn, float mx, int n) {
 static void close_minute() {
   float mean = acc_n ? acc_sum / acc_n : NAN;
   mins.push(mean);
-  if (acc_n) log_minute(mean, acc_min, acc_max, acc_n);
-  acc_sum = 0; acc_n = 0; acc_min = 1e9; acc_max = -1e9;
+  if (acc_n) log_minute(mean, acc_min, acc_max, acc_n, acc_ticks ? acc_duty / acc_ticks * 100 : 0);
+  acc_sum = 0; acc_n = 0; acc_min = 1e9; acc_max = -1e9; acc_duty = 0; acc_ticks = 0;
 }
 
-static void header(const char* text) {
+static void header(const char* text, int size = 1) {
   auto& d = M5.Display;
   m5::rtc_datetime_t dt;
   char clock[24] = "--:--";
@@ -267,7 +368,9 @@ static void header(const char* text) {
   d.setTextColor(sd_ok ? TFT_DARKGREEN : TFT_ORANGE, TFT_BLACK);
   d.drawString(sd_msg, 316, 2);
   d.setTextColor(TFT_WHITE, TFT_BLACK);
+  d.setTextSize(size);  // 2 in the graph views: the reading 32 px tall, down to y 50
   d.drawString(text, 316, 18);
+  d.setTextSize(1);
 }
 
 static void show_digital(const char* big, uint16_t color, const char* line) {
@@ -289,12 +392,12 @@ static void show_digital(const char* big, uint16_t color, const char* line) {
 // The line ends at `now` (the latest reading), so it meets the value shown in the header.
 static void show_graph(const Scale& sc, float now) {
   auto& d = M5.Display;
-  const int x0 = 30, y0 = 46, w = 288, h = 168;
+  const int x0 = 30, y0 = 52, w = 288, h = 162;
   const float lo = AXES[axis].lo, hi = AXES[axis].hi;
   auto ypix = [&](float t) { return y0 + h - (int)((std::min(std::max(t, lo), hi) - lo) / (hi - lo) * h); };
 
   d.fillRect(0, y0, 320, h + 26, TFT_BLACK);
-  d.fillRect(x0, ypix(BAND_HI), w, ypix(BAND_LO) - ypix(BAND_HI), d.color565(0, 40, 0));  // comfort band, faint green
+  d.fillRect(x0, ypix(hc.hi), w, ypix(hc.lo) - ypix(hc.hi), d.color565(0, 40, 0));  // comfort band, faint green
   d.setFont(&fonts::Font0);
   d.setTextColor(TFT_DARKGREY, TFT_BLACK);
   d.setTextDatum(middle_right);
@@ -374,6 +477,10 @@ static void restore_history() {
 
 void setup() {
   M5.begin();
+  heat_pin = M5.getBoard() == m5::board_t::board_M5StackCore2 ? 27 : 7;  // CoreS3: G7, kept free for the SSR in SPEC
+  pinMode(heat_pin, OUTPUT);
+  digitalWrite(heat_pin, LOW);
+  heat_load();
   Serial.begin(115200);
   M5.Display.fillScreen(TFT_BLACK);
   Wire.begin(M5.Ex_I2C.getSDA(), M5.Ex_I2C.getSCL(), 100000);
@@ -386,17 +493,26 @@ void setup() {
   web.on("/", [] { web.send(200, "text/html; charset=utf-8", GRAPH_HTML); });
   web.on("/api", [] {
     m5::rtc_datetime_t dt;
-    char time[24] = "null", temp[16] = "null", mn[16] = "null", mx[16] = "null", body[200];
+    char time[24] = "null", temp[16] = "null", mn[16] = "null", mx[16] = "null", body[400];
     if (clock_ok(&dt)) snprintf(time, sizeof time, "\"%04d-%02d-%02d %02d:%02d:%02d\"", dt.date.year, dt.date.month, dt.date.date, dt.time.hours, dt.time.minutes, dt.time.seconds);
     if (!isnan(last_t)) snprintf(temp, sizeof temp, "%.3f", last_t);
     if (tmin <= tmax) { snprintf(mn, sizeof mn, "%.3f", tmin); snprintf(mx, sizeof mx, "%.3f", tmax); }  // no reading since the last clear yet: null
-    snprintf(body, sizeof body, "{\"time\": %s, \"temp\": %s, \"min\": %s, \"max\": %s, \"error\": %s%s%s, \"sd\": \"%s\"}\n",
-             time, temp, mn, mx, last_err ? "\"" : "", last_err ? last_err : "null", last_err ? "\"" : "", sd_msg);
+    snprintf(body, sizeof body, "{\"time\": %s, \"temp\": %s, \"min\": %s, \"max\": %s, \"error\": %s%s%s, \"sd\": \"%s\", \"heat\": %s}\n",
+             time, temp, mn, mx, last_err ? "\"" : "", last_err ? last_err : "null", last_err ? "\"" : "", sd_msg, heat_json().c_str());
     web.send(200, "application/json", body);
   });
   web.on("/api/clear", HTTP_POST, [] {  // min/max and the time since; the log and the graphs stay
     tmin = 1e9; tmax = -1e9; since = millis();
     web.send(200, "application/json", "{\"cleared\": \"min max\"}\n");
+  });
+  web.on("/api/heat", HTTP_POST, [] {  // e.g. POST /api/heat?lo=28&hi=31; every key is checked before any is saved
+    HeatCfg c = hc;
+    const char* err = nullptr;
+    for (int i = 0; i < web.args() && !err; ++i)
+      if (web.argName(i) != "plain") err = heat_param(c, web.argName(i).c_str(), web.arg(i).c_str());
+    if (!err) err = heat_commit(c);
+    if (err) web.send(400, "application/json", String("{\"error\": \"") + err + "\"}\n");
+    else web.send(200, "application/json", heat_json() + "\n");
   });
   web.on("/log/", [] { web.send(200, "text/plain", log_list("")); });
   web.on(UriBraces("/log/{}"), [] {  // a matched route, so the library logs no "handler not found" error
@@ -407,6 +523,8 @@ void setup() {
   });
   web.begin();
   since = minute_start = millis();
+  esp_task_wdt_init(30, true);  // a hung loop resets the board, and the reset turns the bulb off
+  esp_task_wdt_add(NULL);
 }
 
 // One reading per tick. NAN while the sensor is missing, unreadable, or before its first conversion.
@@ -438,9 +556,11 @@ static float read_temp(const char** err) {
 
 void loop() {
   static uint32_t next;
+  esp_task_wdt_reset();
   M5.update();
   set_clock_from_serial();
   web.handleClient();
+  heat_output();
   if (M5.BtnA.wasPressed()) { axis = (axis + 1) % 2; graph_drawn = 0; }
   if (M5.BtnB.wasPressed()) { view = (view + 1) % 4; M5.Display.fillScreen(TFT_BLACK); graph_drawn = 0; }  // redraws on the next tick
   if ((int32_t)(millis() - next) < 0) return;
@@ -457,6 +577,8 @@ void loop() {
   float t = read_temp(&err);
   last_t = t;
   last_err = err;
+  heat_step(t);
+  acc_duty += h_duty; acc_ticks++;
   secs.push(t);
   if (!isnan(t)) {
     acc_sum += t; acc_n++;
@@ -467,12 +589,15 @@ void loop() {
   if (view) {
     char top[24] = "";
     if (err) snprintf(top, sizeof top, "%s", err);
-    else if (!isnan(t)) snprintf(top, sizeof top, "%.2f C", t);
-    header(top);
+    else if (!isnan(t)) snprintf(top, sizeof top, "%.2f C  %.0f%%", t, h_duty * 100);
+    header(top, err ? 1 : 2);
     if (graph_drawn == 0 || millis() - graph_drawn > 10000) { graph_drawn = millis() | 1; show_graph(SCALES[view - 1], t); }
     return;
   }
-  header("");
+  char heat[24];
+  if (h_off) snprintf(heat, sizeof heat, "bulb off: %s", h_off);
+  else snprintf(heat, sizeof heat, "bulb %.0f%% sp %.1f", h_duty * 100, hc.sp());
+  header(heat);
   if (err) { show_digital("----", TFT_RED, err); return; }
   if (isnan(t)) return;  // waiting for the first conversion
   char big[16], line[64];
