@@ -1,9 +1,18 @@
 // TMP118 (TI) on Core2 Port A: SDA = G32, SCL = G33. Pull-ups to 3.3 V are on the sensor side.
 // Temp_Result is register 0x00, 16-bit two's complement, 1/128 degC per LSB (datasheet SNIS237A 7.3.1).
-// BtnA: graph axis 20-40 <-> 0-50 degC. BtnB: digital -> 30 min -> 12 h -> 48 h graph -> digital. BtnC: clear min/max. Serial "T2026-12-14 15:30:00" sets the RTC.
+// BtnA: graph axis 20-40 <-> 0-50 degC. BtnB: digital -> 30 min -> 12 h -> 48 h graph -> digital. Min/max are cleared only from the web page (POST /api/clear), never by a touch on the device. Serial "T2026-12-14 15:30:00" sets the RTC.
 // Every minute one row goes to /LOG/YYYYMMDD.CSV (or /LOG/NOTIME.CSV while the clock is not set).
+// With Wi-Fi set over serial (SSID, PASS), http://mtemp.local/ shows a graph page, /api returns the reading as JSON
+// and /log/ serves the log files.
+#include <ESPmDNS.h>
 #include <M5Unified.h>
+#include <Preferences.h>
 #include <SD.h>
+#include <WebServer.h>
+#include <WiFi.h>
+#include <uri/UriBraces.h>
+
+#include "graph_html.h"
 #include <Wire.h>
 #include <math.h>
 
@@ -25,6 +34,9 @@ static int axis;  // index into AXES; 20-40 after boot
 static bool sd_ok;
 static const char* sd_msg = "SD --";
 static uint32_t graph_drawn;  // 0 = redraw the graph now
+static float last_t = NAN;            // latest reading, for the HTTP API
+static const char* last_err = "starting";
+static WebServer web(80);
 
 // One minute of samples, accumulated for the log row.
 static float acc_sum, acc_min, acc_max;
@@ -86,11 +98,32 @@ static bool clock_ok(m5::rtc_datetime_t* dt) {
 
 static void sd_begin(bool format = false);
 
+// "LS"-style listing of /LOG: one "<prefix>name size" line per file.
+static String log_list(const char* prefix) {
+  String out;
+  File dir = sd_ok ? SD.open("/LOG") : File();
+  for (File f = dir ? dir.openNextFile() : File(); f; f = dir.openNextFile()) out += String(prefix) + f.name() + " " + f.size() + "\n";
+  return out;
+}
+
+// Join the network saved by SSID / PASS. The library reconnects on its own after a drop.
+static void wifi_begin() {
+  Preferences p;
+  p.begin("wifi", true);
+  String ssid = p.getString("ssid"), pass = p.getString("pass");
+  p.end();
+  WiFi.mode(WIFI_STA);  // also starts the TCP/IP stack; web.begin() asserts (and reboots) without it
+  if (ssid.isEmpty()) return;
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(ssid.c_str(), pass.c_str());
+}
+
 static void set_clock_from_serial() {
-  static char buf[32];
+  static char buf[96];  // a WPA passphrase is up to 63 characters
   static int len;
   while (Serial.available()) {
     char c = Serial.read();
+    if (c == 8 || c == 127) { if (len) len--; continue; }  // Backspace from a terminal: drop the last character
     if (c != '\n' && c != '\r') { if (len < (int)sizeof buf - 1) buf[len++] = c; continue; }
     buf[len] = 0;
     len = 0;
@@ -111,12 +144,58 @@ static void set_clock_from_serial() {
       graph_drawn = 0;
       continue;
     }
+    if (strcmp(buf, "LS") == 0) {  // "LS name size" per log file, then "LS END"; read by getlog.py
+      Serial.print(log_list("LS "));
+      Serial.println("LS END");
+      continue;
+    }
+    if (strncmp(buf, "SSID ", 5) == 0 || strncmp(buf, "PASS ", 5) == 0) {  // saved in flash, never in the source
+      Preferences p;
+      p.begin("wifi", false);
+      p.putString(buf[0] == 'S' ? "ssid" : "pass", buf + 5);
+      p.end();
+      Serial.println(buf[0] == 'S' ? "ssid saved" : "pass saved");
+      wifi_begin();
+      continue;
+    }
+    if (strcmp(buf, "WIFI") == 0) {
+      Preferences p;
+      p.begin("wifi", true);
+      String ssid = p.getString("ssid");
+      p.end();
+      wl_status_t st = WiFi.status();
+      const char* why = st == WL_CONNECTED ? "connected"
+                        : st == WL_NO_SSID_AVAIL ? "SSID not found: a typo, or a 5 GHz-only network (the ESP32 needs 2.4 GHz)"
+                        : ssid.isEmpty() ? "no SSID saved"
+                        : "not connected: often a wrong password";
+      Serial.printf("WIFI ssid=\"%s\" status=%d %s %s\n", ssid.c_str(), st, why, WiFi.localIP().toString().c_str());
+      continue;
+    }
+    if (strcmp(buf, "SCAN") == 0) {  // the 2.4 GHz networks the Core2 can see
+      int n = WiFi.scanNetworks();
+      for (int i = 0; i < n; ++i) Serial.printf("SCAN \"%s\" %d dBm\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i));
+      Serial.println("SCAN END");
+      continue;
+    }
+    if (strncmp(buf, "GET ", 4) == 0) {  // "GET name size", then exactly size bytes of /LOG/name
+      char path[40];
+      snprintf(path, sizeof path, "/LOG/%s", buf + 4);
+      File f = sd_ok ? SD.open(path) : File();
+      if (!f) { Serial.printf("GET %s missing\n", buf + 4); continue; }
+      Serial.printf("GET %s %u\n", buf + 4, (unsigned)f.size());
+      static uint8_t chunk[512];
+      for (int k; (k = f.read(chunk, sizeof chunk)) > 0;) Serial.write(chunk, k);
+      f.close();
+      continue;
+    }
+#if 0  // FORMAT-SD is off so that nothing on the device can erase the card (yuki 12/15). Change to #if 1 for a new exFAT card.
     if (strcmp(buf, "FORMAT-SD") == 0) {  // sent from the PC; see README
       Serial.println("formatting SD if it has no FAT volume...");
       SD.end();
       sd_begin(true);
       continue;
     }
+#endif
     struct tm t = {};
     if (sscanf(buf, "T%d-%d-%d %d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) != 6) continue;
     t.tm_year -= 1900;
@@ -303,6 +382,30 @@ void setup() {
   acc_min = 1e9; acc_max = -1e9;
   sd_begin();
   restore_history();
+  wifi_begin();
+  web.on("/", [] { web.send(200, "text/html; charset=utf-8", GRAPH_HTML); });
+  web.on("/api", [] {
+    m5::rtc_datetime_t dt;
+    char time[24] = "null", temp[16] = "null", mn[16] = "null", mx[16] = "null", body[200];
+    if (clock_ok(&dt)) snprintf(time, sizeof time, "\"%04d-%02d-%02d %02d:%02d:%02d\"", dt.date.year, dt.date.month, dt.date.date, dt.time.hours, dt.time.minutes, dt.time.seconds);
+    if (!isnan(last_t)) snprintf(temp, sizeof temp, "%.3f", last_t);
+    if (tmin <= tmax) { snprintf(mn, sizeof mn, "%.3f", tmin); snprintf(mx, sizeof mx, "%.3f", tmax); }  // no reading since the last clear yet: null
+    snprintf(body, sizeof body, "{\"time\": %s, \"temp\": %s, \"min\": %s, \"max\": %s, \"error\": %s%s%s, \"sd\": \"%s\"}\n",
+             time, temp, mn, mx, last_err ? "\"" : "", last_err ? last_err : "null", last_err ? "\"" : "", sd_msg);
+    web.send(200, "application/json", body);
+  });
+  web.on("/api/clear", HTTP_POST, [] {  // min/max and the time since; the log and the graphs stay
+    tmin = 1e9; tmax = -1e9; since = millis();
+    web.send(200, "application/json", "{\"cleared\": \"min max\"}\n");
+  });
+  web.on("/log/", [] { web.send(200, "text/plain", log_list("")); });
+  web.on(UriBraces("/log/{}"), [] {  // a matched route, so the library logs no "handler not found" error
+    File f = sd_ok ? SD.open("/LOG/" + web.pathArg(0)) : File();
+    if (!f || f.isDirectory()) { web.send(404, "text/plain", "not found\n"); return; }
+    web.streamFile(f, "text/csv");
+    f.close();
+  });
+  web.begin();
   since = minute_start = millis();
 }
 
@@ -337,15 +440,23 @@ void loop() {
   static uint32_t next;
   M5.update();
   set_clock_from_serial();
+  web.handleClient();
   if (M5.BtnA.wasPressed()) { axis = (axis + 1) % 2; graph_drawn = 0; }
-  if (M5.BtnC.wasPressed()) { tmin = 1e9; tmax = -1e9; since = millis(); }
   if (M5.BtnB.wasPressed()) { view = (view + 1) % 4; M5.Display.fillScreen(TFT_BLACK); graph_drawn = 0; }  // redraws on the next tick
   if ((int32_t)(millis() - next) < 0) return;
   next = millis() + 1000;
   if (millis() - minute_start >= 60000) { minute_start += 60000; close_minute(); }
+  static bool online;
+  if (WiFi.isConnected() != online) {  // print the address once per (re)connection
+    online = !online;
+    if (online && MDNS.begin("mtemp")) MDNS.addService("http", "tcp", 80);
+    Serial.printf("WIFI %s %s\n", online ? "connected" : "lost", WiFi.localIP().toString().c_str());
+  }
 
   const char* err;
   float t = read_temp(&err);
+  last_t = t;
+  last_err = err;
   secs.push(t);
   if (!isnan(t)) {
     acc_sum += t; acc_n++;
