@@ -3,9 +3,14 @@
 // BtnA: graph axis 20-40 <-> 0-50 degC. BtnB: digital -> 30 min -> 12 h -> 48 h graph -> digital. Min/max are cleared only from the web page (POST /api/clear), never by a touch on the device. Serial "T2026-12-14 15:30:00" sets the RTC.
 // Every minute one row goes to /LOG/YYYYMMDD.CSV (or /LOG/NOTIME.CSV while the clock is not set).
 // With Wi-Fi set over serial (SSID, PASS), http://mtemp.local/ shows a graph page, /api returns the reading as JSON
-// and /log/ serves the log files.
+// and /log/ serves the log files. POST /api/note?text=...[&time=YYYY-MM-DD HH:MM] appends a one-line note ("covered the box")
+// to /LOG/NOTES.CSV as "YYYY-MM-DD HH:MM,text", no header; the graph page marks it on the time axis.
 // Heater: a bulb through an SSR on G27 (Core2) or G7 (CoreS3), time-proportional PI on the reading. The bulb is off
 // while the reading is missing or at the limit (comfort band top + 3). A 10 kOhm pull-down keeps it off while the pin floats in a reset.
+// The integral is saved to flash every 10 min, so a restart resumes near the needed duty instead of from 0.
+// Mode (saved): auto runs the PI; on holds the bulb on, still off at the limit; off holds it off. In on and off the
+// integral waits, so auto resumes without a dip.
+// A bulb at 95 % or more (or 5 % or less) for 20 min in a row turns the bulb text orange: the controller has no room left.
 #include <ESPmDNS.h>
 #include <M5Unified.h>
 #include <Preferences.h>
@@ -37,6 +42,7 @@ static bool sd_ok;
 static const char* sd_msg = "SD --";
 static uint32_t graph_drawn;  // 0 = redraw the graph now
 static float last_t = NAN;            // latest reading, for the HTTP API
+static int glitches;                  // readings the median of three replaced by more than 0.5 degC, since boot
 static const char* last_err = "starting";
 static WebServer web(80);
 
@@ -59,8 +65,17 @@ static const HeatParam HEAT_PARAMS[] = {
     {"lo", &HeatCfg::lo, 15, 34}, {"hi", &HeatCfg::hi, 16, 35}, {"pb", &HeatCfg::pb, 0.5, 10},
     {"ti", &HeatCfg::ti, 1, 120}, {"period", &HeatCfg::period, 5, 600}};
 static HeatCfg hc;
-static int heat_pin;
+static int heat_pin = -1;  // -1 on a board with no SSR pin: the bulb stays off
 static float h_integ, h_duty, h_cycle_duty;  // 0..1
+static float h_integ_saved;  // the integral as last written to flash, so a restart resumes from it
+// Saved in flash apart from HeatCfg ("mode"), so a settings blob from before still loads.
+enum HeatMode : uint8_t { MODE_OFF, MODE_AUTO, MODE_ON };
+static const char* const MODE_NAMES[] = {"off", "auto", "on"};
+static HeatMode h_mode = MODE_AUTO;
+// Whole minutes in a row with the bulb at 95 % or more (positive) or 5 % or less (negative). Pinned for
+// PINNED_ALERT_MIN means the bulb has no room left: add cover at 100 %, take cover off at 0 %.
+static int pinned_min;
+static const int PINNED_ALERT_MIN = 20;
 static uint32_t h_cycle_start;
 static const char* h_off = "starting";  // why the bulb is held off; nullptr while the controller runs
 
@@ -144,14 +159,32 @@ static void wifi_begin() {
   WiFi.begin(ssid.c_str(), pass.c_str());
 }
 
-// Set one parameter of c from text. Returns why it was refused, or nullptr.
-static const char* heat_param(HeatCfg& c, const char* key, const char* val) {
+// What one POST /api/heat or serial HEAT changes: the settings, and "mode" (auto, on, off) and "integ" (0 to 1),
+// which are state rather than settings. Nothing is applied until every key has been read.
+struct HeatEdit {
+  HeatCfg c = hc;
+  int mode = -1;      // -1: unchanged
+  float integ = NAN;  // NAN: unchanged
+};
+
+// Set one key of e from text. Returns why it was refused, or nullptr.
+static const char* heat_param(HeatEdit& e, const char* key, const char* val) {
+  if (!strcmp(key, "mode")) {
+    for (int m = MODE_OFF; m <= MODE_ON; ++m)
+      if (!strcmp(val, MODE_NAMES[m])) { e.mode = m; return nullptr; }
+    return "mode must be auto, on or off";
+  }
+  char* end;
+  float v = strtof(val, &end);
+  if (end == val || *end) return "not a number";
+  if (!strcmp(key, "integ")) {
+    if (!(v >= 0 && v <= 1)) return "integ must be 0 to 1";
+    e.integ = v;
+    return nullptr;
+  }
   for (const HeatParam& p : HEAT_PARAMS) {
     if (strcmp(key, p.key)) continue;
-    char* end;
-    float v = strtof(val, &end);
-    if (end == val || *end) return "not a number";
-    c.*p.field = v;
+    e.c.*p.field = v;
     return nullptr;
   }
   return "unknown key";
@@ -164,12 +197,14 @@ static const char* heat_check(const HeatCfg& c) {
   return c.hi < c.lo + 1 ? "hi must be at least lo + 1" : nullptr;
 }
 
-static const char* heat_commit(const HeatCfg& c) {
-  if (const char* err = heat_check(c)) return err;
-  hc = c;
+static const char* heat_commit(const HeatEdit& e) {
+  if (const char* err = heat_check(e.c)) return err;
+  hc = e.c;
   Preferences p;
   p.begin("heat", false);
   p.putBytes("cfg", &hc, sizeof hc);
+  if (e.mode >= 0) p.putUChar("mode", h_mode = (HeatMode)e.mode);
+  if (!isnan(e.integ)) p.putFloat("integ", h_integ = h_integ_saved = e.integ);
   p.end();
   return nullptr;
 }
@@ -179,20 +214,40 @@ static void heat_load() {
   p.begin("heat", true);
   HeatCfg c;
   if (p.isKey("cfg") && p.getBytesLength("cfg") == sizeof c && p.getBytes("cfg", &c, sizeof c) && !heat_check(c)) hc = c;
+  h_integ = h_integ_saved = constrain(p.getFloat("integ", 0), 0.f, 1.f);
+  uint8_t m = p.getUChar("mode", MODE_AUTO);
+  h_mode = m <= MODE_ON ? (HeatMode)m : MODE_AUTO;
+  p.end();
+}
+
+// Every 10 minutes, and only when it moved, so flash sees at most 144 writes a day.
+static void heat_save_integ() {
+  static int age;
+  if (++age < 10 || fabsf(h_integ - h_integ_saved) < 0.01f) return;
+  age = 0;
+  h_integ_saved = h_integ;
+  Preferences p;
+  p.begin("heat", false);
+  p.putFloat("integ", h_integ);
   p.end();
 }
 
 static String heat_json() {
-  char s[240];
-  snprintf(s, sizeof s, "{\"lo\": %.1f, \"hi\": %.1f, \"sp\": %.2f, \"limit\": %.1f, \"duty\": %.3f, \"off\": %s%s%s, \"pb\": %.2f, \"ti\": %.1f, \"period\": %.0f}",
-           hc.lo, hc.hi, hc.sp(), hc.limit(), h_duty, h_off ? "\"" : "", h_off ? h_off : "null", h_off ? "\"" : "", hc.pb, hc.ti, hc.period);
+  char s[300];
+  snprintf(s, sizeof s, "{\"lo\": %.1f, \"hi\": %.1f, \"sp\": %.2f, \"limit\": %.1f, \"duty\": %.3f, \"off\": %s%s%s, \"pb\": %.2f, \"ti\": %.1f, \"period\": %.0f, \"integ\": %.3f, \"pinned_min\": %d, \"mode\": \"%s\"}",
+           hc.lo, hc.hi, hc.sp(), hc.limit(), h_duty, h_off ? "\"" : "", h_off ? h_off : "null", h_off ? "\"" : "", hc.pb, hc.ti, hc.period, h_integ, pinned_min, MODE_NAMES[h_mode]);
   return s;
 }
 
-// Once per reading (1 Hz). The integral is kept while the bulb is held off, so control resumes where it was.
+// Once per reading (1 Hz). The integral is kept while the bulb is held off or on, so control resumes where it was.
 static void heat_step(float t) {
-  h_off = isnan(t) ? "no reading" : t >= hc.limit() ? "over limit" : nullptr;
+  if (heat_pin < 0) h_off = "no SSR pin on this board";
+  else if (h_mode == MODE_OFF) h_off = "mode off";
+  else if (!isnan(t) && t >= hc.limit()) h_off = "over limit";
+  else if (isnan(t) && h_mode == MODE_AUTO) h_off = "no reading";  // mode on keeps the bulb on without a reading
+  else h_off = nullptr;
   if (h_off) { h_duty = 0; return; }
+  if (h_mode == MODE_ON) { h_duty = 1; return; }
   float e = (hc.sp() - t) / hc.pb, di = e / (hc.ti * 60);
   float u = e + h_integ;
   if ((u < 1 || di < 0) && (u > 0 || di > 0)) h_integ = constrain(h_integ + di, 0.f, 1.f);  // no wind-up while saturated
@@ -201,6 +256,7 @@ static void heat_step(float t) {
 
 // Every loop pass, so the on time is not rounded to whole seconds. A new duty starts with the next cycle.
 static void heat_output() {
+  if (heat_pin < 0) return;
   uint32_t now = millis(), len = hc.period * 1000;
   if (now - h_cycle_start >= len) { h_cycle_start = now; h_cycle_duty = h_duty; }
   digitalWrite(heat_pin, !h_off && now - h_cycle_start < h_cycle_duty * len);
@@ -266,15 +322,15 @@ static void set_clock_from_serial() {
       continue;
     }
     if (strcmp(buf, "HEAT") == 0 || strncmp(buf, "HEAT ", 5) == 0) {  // "HEAT lo=28 hi=31" sets, "HEAT" shows
-      HeatCfg c = hc;
+      HeatEdit e;
       const char* err = nullptr;
       for (char* kv = strtok(buf + 4, " "); kv && !err; kv = strtok(nullptr, " ")) {
         char* eq = strchr(kv, '=');
         if (!eq) { err = "use key=value"; break; }
         *eq = 0;
-        err = heat_param(c, kv, eq + 1);
+        err = heat_param(e, kv, eq + 1);
       }
-      if (!err && buf[4]) err = heat_commit(c);
+      if (!err && buf[4]) err = heat_commit(e);
       Serial.printf("HEAT %s%s\n", err ? "refused: " : "", err ? err : heat_json().c_str());
       continue;
     }
@@ -319,6 +375,25 @@ static void sd_begin(bool format) {
 }
 
 // Append one row per minute. Open, write and close every time, so a power cut loses at most one row.
+static const char* NOTES = "/LOG/NOTES.CSV";
+
+// One line of NOTES.CSV, "YYYY-MM-DD HH:MM,text", from the web arguments. when empty means now. Returns why not, or nullptr.
+static const char* note_row(String text, const String& when, String* row) {
+  m5::rtc_datetime_t dt;
+  int y, mo, d, h, mi;
+  char stamp[20];
+  text.replace("\r", " "); text.replace("\n", " "); text.trim();
+  if (when.isEmpty() && clock_ok(&dt)) {
+    snprintf(stamp, sizeof stamp, "%04d-%02d-%02d %02d:%02d", dt.date.year, dt.date.month, dt.date.date, dt.time.hours, dt.time.minutes);
+  } else if (sscanf(when.c_str(), "%4d-%2d-%2d %2d:%2d", &y, &mo, &d, &h, &mi) == 5 && y >= 2024 && mo >= 1 && mo <= 12 &&
+             d >= 1 && d <= 31 && h >= 0 && h <= 23 && mi >= 0 && mi <= 59) {
+    snprintf(stamp, sizeof stamp, "%04d-%02d-%02d %02d:%02d", y, mo, d, h, mi);
+  } else return when.isEmpty() ? "clock not set" : "time must be YYYY-MM-DD HH:MM";
+  if (text.isEmpty() || text.length() > 240) return "text must be 1 to 240 bytes";
+  *row = String(stamp) + "," + text;
+  return nullptr;
+}
+
 static void log_minute(float mean, float mn, float mx, int n, float duty) {
   if (!sd_ok) sd_begin();
   if (!sd_ok) return;
@@ -347,11 +422,15 @@ static void log_minute(float mean, float mn, float mx, int n, float duty) {
 static void close_minute() {
   float mean = acc_n ? acc_sum / acc_n : NAN;
   mins.push(mean);
-  if (acc_n) log_minute(mean, acc_min, acc_max, acc_n, acc_ticks ? acc_duty / acc_ticks * 100 : 0);
+  float duty = acc_ticks ? acc_duty / acc_ticks * 100 : 0;
+  int dir = !acc_n || h_mode != MODE_AUTO ? 0 : duty >= 95 ? 1 : duty <= 5 ? -1 : 0;  // a minute with no reading is not the bulb's fault
+  pinned_min = dir && (pinned_min > 0) == (dir > 0) ? pinned_min + dir : dir;
+  heat_save_integ();
+  if (acc_n) log_minute(mean, acc_min, acc_max, acc_n, duty);
   acc_sum = 0; acc_n = 0; acc_min = 1e9; acc_max = -1e9; acc_duty = 0; acc_ticks = 0;
 }
 
-static void header(const char* text, int size = 1) {
+static void header(const char* text, int size = 1, uint16_t color = TFT_WHITE) {
   auto& d = M5.Display;
   m5::rtc_datetime_t dt;
   char clock[24] = "--:--";
@@ -367,7 +446,7 @@ static void header(const char* text, int size = 1) {
   d.setTextDatum(top_right);
   d.setTextColor(sd_ok ? TFT_DARKGREEN : TFT_ORANGE, TFT_BLACK);
   d.drawString(sd_msg, 316, 2);
-  d.setTextColor(TFT_WHITE, TFT_BLACK);
+  d.setTextColor(color, TFT_BLACK);
   d.setTextSize(size);  // 2 in the graph views: the reading 32 px tall, down to y 50
   d.drawString(text, 316, 18);
   d.setTextSize(1);
@@ -477,9 +556,10 @@ static void restore_history() {
 
 void setup() {
   M5.begin();
-  heat_pin = M5.getBoard() == m5::board_t::board_M5StackCore2 ? 27 : 7;  // CoreS3: G7, kept free for the SSR in SPEC
-  pinMode(heat_pin, OUTPUT);
-  digitalWrite(heat_pin, LOW);
+  auto board = M5.getBoard();  // CoreS3: G7, kept free for the SSR in SPEC. On a Core2, G7 is a flash line: never drive it
+  heat_pin = board == m5::board_t::board_M5StackCore2 ? 27
+             : board == m5::board_t::board_M5StackCoreS3 || board == m5::board_t::board_M5StackCoreS3SE ? 7 : -1;
+  if (heat_pin >= 0) { pinMode(heat_pin, OUTPUT); digitalWrite(heat_pin, LOW); }
   heat_load();
   if (M5.Power.getType() == m5::Power_Class::pmic_axp2101) M5.Power.Axp2101.setAdcState(true);  // includes the die temperature
   Serial.begin(115200);
@@ -501,20 +581,59 @@ void setup() {
     float it;  // inside the case: the IMU chip and the PMIC die
     if (M5.Imu.getTemp(&it)) snprintf(imu, sizeof imu, "%.1f", it);
     if (M5.Power.getType() == m5::Power_Class::pmic_axp2101) snprintf(pmic, sizeof pmic, "%.0f", M5.Power.Axp2101.getInternalTemperature());
-    snprintf(body, sizeof body, "{\"time\": %s, \"temp\": %s, \"min\": %s, \"max\": %s, \"error\": %s%s%s, \"sd\": \"%s\", \"heat\": %s, \"case\": {\"imu\": %s, \"pmic\": %s}}\n",
-             time, temp, mn, mx, last_err ? "\"" : "", last_err ? last_err : "null", last_err ? "\"" : "", sd_msg, heat_json().c_str(), imu, pmic);
+    snprintf(body, sizeof body, "{\"time\": %s, \"temp\": %s, \"min\": %s, \"max\": %s, \"error\": %s%s%s, \"sd\": \"%s\", \"glitches\": %d, \"heat\": %s, \"case\": {\"imu\": %s, \"pmic\": %s}}\n",
+             time, temp, mn, mx, last_err ? "\"" : "", last_err ? last_err : "null", last_err ? "\"" : "", sd_msg, glitches, heat_json().c_str(), imu, pmic);
     web.send(200, "application/json", body);
+  });
+  web.on("/api/note", HTTP_POST, [] {  // time defaults to the clock; a past time is allowed, for a note written later
+    String row;
+    const char* err = note_row(web.arg("text"), web.arg("time"), &row);
+    if (!err && !sd_ok) sd_begin();
+    File f = err || !sd_ok ? File() : SD.open(NOTES, FILE_APPEND);
+    if (!err && !f) err = "SD write error";
+    if (err) { web.send(400, "application/json", String("{\"error\": \"") + err + "\"}\n"); return; }
+    f.print(row + "\n");
+    f.close();
+    Serial.println("note " + row);
+    web.send(200, "application/json", "{\"note\": \"ok\"}\n");
+  });
+  // n is the line number in NOTES.CSV (0 = first) and was its whole text, so a page that read an older file cannot
+  // change another note. delete=1 removes the line; otherwise text, and time if given, replace it.
+  web.on("/api/note/edit", HTTP_POST, [] {
+    String was = web.arg("was"), row, out;
+    const char* err = web.arg("delete") == "1" ? nullptr
+                      : note_row(web.arg("text"), web.arg("time").isEmpty() ? was.substring(0, 16) : web.arg("time"), &row);
+    File f = err || !sd_ok ? File() : SD.open(NOTES);
+    if (!err && !f) err = "no notes file";
+    long n = web.arg("n").toInt(), i = 0;
+    bool hit = false;
+    while (!err && f.available()) {
+      String line = f.readStringUntil('\n');
+      if (i++ != n) { out += line + "\n"; continue; }
+      if (line != was) err = "the notes changed: reload the page";
+      hit = true;
+      if (row.length()) out += row + "\n";
+    }
+    if (f) f.close();
+    if (!err && !hit) err = "no such note";
+    File t = err ? File() : SD.open("/LOG/NOTES.TMP", FILE_WRITE);  // write the new file, then swap it in
+    if (!err && (!t || t.print(out) != out.length())) err = "SD write error";
+    if (t) t.close();
+    if (!err && !(SD.remove(NOTES) && SD.rename("/LOG/NOTES.TMP", NOTES))) err = "SD write error";
+    if (err) { web.send(400, "application/json", String("{\"error\": \"") + err + "\"}\n"); return; }
+    Serial.println("note edit " + was + " -> " + (row.length() ? row : "deleted"));
+    web.send(200, "application/json", "{\"note\": \"ok\"}\n");
   });
   web.on("/api/clear", HTTP_POST, [] {  // min/max and the time since; the log and the graphs stay
     tmin = 1e9; tmax = -1e9; since = millis();
     web.send(200, "application/json", "{\"cleared\": \"min max\"}\n");
   });
   web.on("/api/heat", HTTP_POST, [] {  // e.g. POST /api/heat?lo=28&hi=31; every key is checked before any is saved
-    HeatCfg c = hc;
+    HeatEdit e;
     const char* err = nullptr;
     for (int i = 0; i < web.args() && !err; ++i)
-      if (web.argName(i) != "plain") err = heat_param(c, web.argName(i).c_str(), web.arg(i).c_str());
-    if (!err) err = heat_commit(c);
+      if (web.argName(i) != "plain") err = heat_param(e, web.argName(i).c_str(), web.arg(i).c_str());
+    if (!err) err = heat_commit(e);
     if (err) web.send(400, "application/json", String("{\"error\": \"") + err + "\"}\n");
     else web.send(200, "application/json", heat_json() + "\n");
   });
@@ -558,6 +677,17 @@ static float read_temp(const char** err) {
   return (int16_t)raw / 128.0f;
 }
 
+// Median of the last three readings, so one bad reading never reaches the log or the bulb.
+// 12/15-17: a single reading 2.0 degC low, 11 times. Costs one second of lag. A NAN restarts the window.
+static float median3(float t) {
+  static float w[3];
+  static int i, n;
+  if (isnan(t)) { n = 0; return t; }
+  w[i] = t; i = (i + 1) % 3;
+  if (n < 3 && ++n < 3) return t;  // ponytail: the first two readings after a gap pass unfiltered
+  return std::max(std::min(w[0], w[1]), std::min(std::max(w[0], w[1]), w[2]));
+}
+
 void loop() {
   static uint32_t next;
   esp_task_wdt_reset();
@@ -578,7 +708,9 @@ void loop() {
   }
 
   const char* err;
-  float t = read_temp(&err);
+  float raw = read_temp(&err);
+  float t = median3(raw);
+  if (fabsf(raw - t) > 0.5f) glitches++;  // false when NAN
   last_t = t;
   last_err = err;
   heat_step(t);
@@ -590,18 +722,21 @@ void loop() {
     tmin = std::min(tmin, t); tmax = std::max(tmax, t);
     Serial.printf("%lu,%.3f\n", millis() / 1000, t);
   }
+  bool pinned = abs(pinned_min) >= PINNED_ALERT_MIN;  // orange: the bulb has had no room left for 20 minutes
   if (view) {
     char top[24] = "";
     if (err) snprintf(top, sizeof top, "%s", err);
     else if (!isnan(t)) snprintf(top, sizeof top, "%.2f C  %.0f%%", t, h_duty * 100);
-    header(top, err ? 1 : 2);
+    header(top, err ? 1 : 2, pinned && !err ? TFT_ORANGE : TFT_WHITE);
     if (graph_drawn == 0 || millis() - graph_drawn > 10000) { graph_drawn = millis() | 1; show_graph(SCALES[view - 1], t); }
     return;
   }
   char heat[24];
   if (h_off) snprintf(heat, sizeof heat, "bulb off: %s", h_off);
+  else if (pinned) snprintf(heat, sizeof heat, "bulb %d%% for %d min", pinned_min > 0 ? 100 : 0, abs(pinned_min));
+  else if (h_mode == MODE_ON) snprintf(heat, sizeof heat, "bulb on (mode on)");
   else snprintf(heat, sizeof heat, "bulb %.0f%% sp %.1f", h_duty * 100, hc.sp());
-  header(heat);
+  header(heat, 1, pinned ? TFT_ORANGE : TFT_WHITE);
   if (err) { show_digital("----", TFT_RED, err); return; }
   if (isnan(t)) return;  // waiting for the first conversion
   char big[16], line[64];
