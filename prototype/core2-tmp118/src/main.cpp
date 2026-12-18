@@ -76,6 +76,7 @@ static HeatMode h_mode = MODE_AUTO;
 // PINNED_ALERT_MIN means the bulb has no room left: add cover at 100 %, take cover off at 0 %.
 static int pinned_min;
 static const int PINNED_ALERT_MIN = 20;
+static int contact_s;  // seconds the bulb has been held at the integral because a chick may be on the sensor; 0 when not
 static uint32_t h_cycle_start;
 static const char* h_off = "starting";  // why the bulb is held off; nullptr while the controller runs
 
@@ -234,20 +235,47 @@ static void heat_save_integ() {
 
 static String heat_json() {
   char s[300];
-  snprintf(s, sizeof s, "{\"lo\": %.1f, \"hi\": %.1f, \"sp\": %.2f, \"limit\": %.1f, \"duty\": %.3f, \"off\": %s%s%s, \"pb\": %.2f, \"ti\": %.1f, \"period\": %.0f, \"integ\": %.3f, \"pinned_min\": %d, \"mode\": \"%s\"}",
-           hc.lo, hc.hi, hc.sp(), hc.limit(), h_duty, h_off ? "\"" : "", h_off ? h_off : "null", h_off ? "\"" : "", hc.pb, hc.ti, hc.period, h_integ, pinned_min, MODE_NAMES[h_mode]);
+  snprintf(s, sizeof s, "{\"lo\": %.1f, \"hi\": %.1f, \"sp\": %.2f, \"limit\": %.1f, \"duty\": %.3f, \"off\": %s%s%s, \"pb\": %.2f, \"ti\": %.1f, \"period\": %.0f, \"integ\": %.3f, \"pinned_min\": %d, \"contact_s\": %d, \"mode\": \"%s\"}",
+           hc.lo, hc.hi, hc.sp(), hc.limit(), h_duty, h_off ? "\"" : "", h_off ? h_off : "null", h_off ? "\"" : "", hc.pb, hc.ti, hc.period, h_integ, pinned_min, contact_s, MODE_NAMES[h_mode]);
   return s;
 }
 
-// Once per reading (1 Hz). The integral is kept while the bulb is held off or on, so control resumes where it was.
+// A chick on the sensor reads up to body temperature, and the bulb would go off while the air cools (12/17: 16 min,
+// down to 25 degC). The bulb raises the air at most about 0.4 degC/min; a chick raised the reading 1.25 degC in 20 s,
+// 1.8 in 4 s, 2.7 in 20 s. A rise of CONTACT_JUMP within a minute to above the set point is not the air: hold the bulb
+// at the integral, the duty that kept the set point, until the reading is back within 0.5 degC of the set point (or of
+// where the rise began, if that was higher), for at most CONTACT_MAX_S. Below the set point a fast rise is the box
+// closing again (12/17 17:00: 3 degC in a minute), and the controller needs the full bulb for it.
+// ponytail: a slow approach (0.3 degC/min, 12/18 07:46) is missed; a second sensor would catch it.
+static const float CONTACT_JUMP = 0.8f;
+static const int CONTACT_MAX_S = 30 * 60;
+static float contact_base;  // the set point, or the lowest reading in the minute before the rise if higher
+
+static bool contact(float t) {
+  static float w[60];
+  static int i, n;
+  if (isnan(t)) { n = i = 0; contact_s = 0; return false; }  // a gap starts a fresh window
+  float lo = t;
+  for (int k = 0; k < n; ++k) lo = std::min(lo, w[k]);
+  w[i] = t; i = (i + 1) % 60;
+  if (n < 60) n++;
+  if (!contact_s && t - lo >= CONTACT_JUMP && t > hc.sp()) { contact_s = 1; contact_base = std::max(lo, hc.sp()); }
+  else if (contact_s && (t <= contact_base + 0.5f || ++contact_s > CONTACT_MAX_S)) contact_s = 0;
+  return contact_s > 0;
+}
+
+// Once per reading (1 Hz). The integral is kept while the bulb is held off, on or at the integral, so control
+// resumes where it was.
 static void heat_step(float t) {
+  bool held = contact(t);  // the reading is not the air, so the limit does not apply to it either
   if (heat_pin < 0) h_off = "no SSR pin on this board";
   else if (h_mode == MODE_OFF) h_off = "mode off";
-  else if (!isnan(t) && t >= hc.limit()) h_off = "over limit";
+  else if (!held && !isnan(t) && t >= hc.limit()) h_off = "over limit";
   else if (isnan(t) && h_mode == MODE_AUTO) h_off = "no reading";  // mode on keeps the bulb on without a reading
   else h_off = nullptr;
   if (h_off) { h_duty = 0; return; }
   if (h_mode == MODE_ON) { h_duty = 1; return; }
+  if (held) { h_duty = h_integ; return; }
   float e = (hc.sp() - t) / hc.pb, di = e / (hc.ti * 60);
   float u = e + h_integ;
   if ((u < 1 || di < 0) && (u > 0 || di > 0)) h_integ = constrain(h_integ + di, 0.f, 1.f);  // no wind-up while saturated
@@ -727,16 +755,17 @@ void loop() {
     char top[24] = "";
     if (err) snprintf(top, sizeof top, "%s", err);
     else if (!isnan(t)) snprintf(top, sizeof top, "%.2f C  %.0f%%", t, h_duty * 100);
-    header(top, err ? 1 : 2, pinned && !err ? TFT_ORANGE : TFT_WHITE);
+    header(top, err ? 1 : 2, (pinned || contact_s) && !err ? TFT_ORANGE : TFT_WHITE);
     if (graph_drawn == 0 || millis() - graph_drawn > 10000) { graph_drawn = millis() | 1; show_graph(SCALES[view - 1], t); }
     return;
   }
   char heat[24];
   if (h_off) snprintf(heat, sizeof heat, "bulb off: %s", h_off);
+  else if (contact_s) snprintf(heat, sizeof heat, "touched? bulb %.0f%% %dm", h_duty * 100, contact_s / 60);
   else if (pinned) snprintf(heat, sizeof heat, "bulb %d%% for %d min", pinned_min > 0 ? 100 : 0, abs(pinned_min));
   else if (h_mode == MODE_ON) snprintf(heat, sizeof heat, "bulb on (mode on)");
   else snprintf(heat, sizeof heat, "bulb %.0f%% sp %.1f", h_duty * 100, hc.sp());
-  header(heat, 1, pinned ? TFT_ORANGE : TFT_WHITE);
+  header(heat, 1, pinned || contact_s ? TFT_ORANGE : TFT_WHITE);
   if (err) { show_digital("----", TFT_RED, err); return; }
   if (isnan(t)) return;  // waiting for the first conversion
   char big[16], line[64];
