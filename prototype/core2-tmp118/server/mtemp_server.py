@@ -1,8 +1,10 @@
 """Receives the Core2's minute rows into SQLite.
 
-The Core2 POSTs each minute's log row, with its USB power flag appended, to /m/push with the header
-X-Key: <MTEMP_PUSH_KEY>. Each row is stored with its arrival time in STATE_DIR/mtemp.db, table rows.
-GET /m/<MTEMP_VIEW_KEY>/ returns the latest row and its age as plain text; a real page can come later.
+The Core2 POSTs each minute's log row, with its USB power flag appended, to /m/push (or /m/push/<name> when more
+than one Core2 sends) with the header X-Key: <MTEMP_PUSH_KEY>. Each row is stored with its arrival time and the name
+("" for plain /m/push) in STATE_DIR/mtemp.db, table rows.
+GET /m/<MTEMP_VIEW_KEY>/ returns each Core2's latest row and its age as plain text, the unnamed one first; a real page
+can come later.
 Everything else is 404. It listens on 127.0.0.1 only, behind a TLS proxy. Standard library only (Python 3.8).
 """
 
@@ -23,12 +25,15 @@ PORT = int(os.environ.get("MTEMP_PORT", "8081"))
 COLS = ["time", "mean", "min", "max", "n", "duty_pct", "tmp118", "sht30", "rh_pct", "usb"]
 TIME = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d|\d{1,10}")
 STALE_MIN = 3
+PUSH_PATH = re.compile(r"/m/push(?:/([a-z0-9-]{1,16}))?")
 
 
 def db():
     con = sqlite3.connect(DB)
     con.execute("CREATE TABLE IF NOT EXISTS rows (recv TEXT NOT NULL, " + ", ".join(
         f"{c} {'TEXT' if c == 'time' else 'REAL'}" for c in COLS) + ")")
+    if "dev" not in [r[1] for r in con.execute("PRAGMA table_info(rows)")]:  # databases from before names
+        con.execute("ALTER TABLE rows ADD COLUMN dev TEXT NOT NULL DEFAULT ''")
     return con
 
 
@@ -55,27 +60,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length") or 0)
-        if self.path != "/m/push" or not hmac.compare_digest(self.headers.get("X-Key", ""), PUSH_KEY) or not 0 < size <= 200:
+        path = PUSH_PATH.fullmatch(self.path)
+        if not path or not hmac.compare_digest(self.headers.get("X-Key", ""), PUSH_KEY) or not 0 < size <= 200:
             return self.reply(404, "not found\n")
         row = parse(self.rfile.read(size).decode("ascii", "replace").strip())
         if row is None:
             return self.reply(400, "bad row\n")
         with db() as con:
-            con.execute(f"INSERT INTO rows VALUES ({','.join('?' * (len(COLS) + 1))})", [time.strftime("%Y-%m-%d %H:%M:%S")] + row)
+            con.execute(f"INSERT INTO rows (recv, dev, {', '.join(COLS)}) VALUES ({','.join('?' * (len(COLS) + 2))})",
+                        [time.strftime("%Y-%m-%d %H:%M:%S"), path.group(1) or ""] + row)
         self.reply(200, "ok\n")
 
     def do_GET(self):
         if self.path != f"/m/{VIEW_KEY}/":
             return self.reply(404, "not found\n")
         with db() as con:
-            last = con.execute("SELECT recv, time, mean, duty_pct, rh_pct, usb FROM rows ORDER BY rowid DESC LIMIT 1").fetchone()
-        if not last:
+            lasts = con.execute("SELECT dev, recv, time, mean, duty_pct, rh_pct, usb FROM rows "
+                                "WHERE rowid IN (SELECT MAX(rowid) FROM rows GROUP BY dev) ORDER BY dev").fetchall()
+        if not lasts:
             return self.reply(200, "no data yet\n")
-        recv, t, mean, duty, rh, usb = last
-        age = (time.time() - time.mktime(time.strptime(recv, "%Y-%m-%d %H:%M:%S"))) / 60
         fmt = lambda v, f: "-" if v is None else format(v, f)  # noqa: E731
-        self.reply(200, f"{t}  {fmt(mean, '.2f')} C  RH {fmt(rh, '.1f')} %  bulb {fmt(duty, '.0f')} %  USB {'ok' if usb else 'OFF'}\n"
-                        f"received {recv[11:]} ({age:.0f} min ago)" + ("  NO DATA, CHECK THE BOX" if age >= STALE_MIN else "") + "\n")
+        text = ""
+        for dev, recv, t, mean, duty, rh, usb in lasts:
+            age = (time.time() - time.mktime(time.strptime(recv, "%Y-%m-%d %H:%M:%S"))) / 60
+            text += (f"{dev + ': ' if dev else ''}{t}  {fmt(mean, '.2f')} C  RH {fmt(rh, '.1f')} %  bulb {fmt(duty, '.0f')} %  "
+                     f"USB {'ok' if usb else 'OFF'}\n"
+                     f"received {recv[11:]} ({age:.0f} min ago)" + ("  NO DATA, CHECK THE BOX" if age >= STALE_MIN else "") + "\n")
+        self.reply(200, text)
 
     def log_message(self, fmt, *args):  # no request log: the view key is in the GET path
         pass

@@ -66,6 +66,10 @@ USB でつないだ PC からシリアル（115200 bps）で 1 行送ります�
 | `SSID 名前`、`PASS パスワード` | 家の Wi-Fi を Core2 の中（フラッシュ）に保存してつなぐ。ソースやリポジトリには入らない |
 | `WIFI` | 保存した SSID、つながっているか（つながらないときは理由の見当）と IP アドレスを返す |
 | `SCAN` | Core2 から見える Wi-Fi（2.4 GHz だけ）の SSID と強さを返す |
+| `HOST mtemp-adult` | 名前（`名前.local`）を変える。次の接続から。既定は `mtemp`。2 台目用 |
+| `PURL https://サーバ/m/push` | 1 分ごとの記録の送り先。2 台目からは `…/m/push/名前`。なければ送らない |
+| `PKEY 鍵` | 送るときの鍵（`server/mtemp_server.py` の `MTEMP_PUSH_KEY`） |
+| `PUSH` | 送り先の URL、鍵があるか、最後に送った結果（HTTP の番号）を返す。鍵は出さない |
 | `HEAT` | 保温電球の設定と状態を `HEAT {…}` で返す。中身は `/api` の `heat` と同じ |
 | `HEAT lo=28 hi=31` | 設定を変えてフラッシュに保存する。キーは `lo`・`hi`・`pb`・`ti`・`period`。1 つでも不正なら何も変えず `HEAT refused: 理由` |
 | `FORMAT-SD` | **いまは無効。** カードを消せる機能はこれだけなので、`main.cpp` で `#if 0` にしてある。新しい exFAT のカードを使うときだけ `#if 1` にして書き込む。FAT の領域がないカードだけを FAT32 にし、FAT のカードには何もしない |

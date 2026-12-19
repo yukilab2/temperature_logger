@@ -435,6 +435,18 @@ static void set_clock_from_serial() {
       wifi_begin();
       continue;
     }
+    if (strncmp(buf, "HOST ", 5) == 0) {  // "HOST mtemp-adult": its .local name from the next connection on
+      const char* h = buf + 5;
+      bool ok = strlen(h) >= 1 && strlen(h) <= 24 && strspn(h, "abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(h);
+      if (ok) {
+        Preferences p;
+        p.begin("wifi", false);
+        p.putString("host", h);
+        p.end();
+      }
+      Serial.println(ok ? "host saved, used from the next Wi-Fi connection" : "host must be 1 to 24 of a-z 0-9 -");
+      continue;
+    }
     if (strncmp(buf, "PURL ", 5) == 0 || strncmp(buf, "PKEY ", 5) == 0) {  // push server, saved in flash, never in the source
       Preferences p;
       p.begin("push", false);
@@ -871,8 +883,12 @@ void loop() {
   static bool online;
   if (WiFi.isConnected() != online) {  // print the address once per (re)connection
     online = !online;
-    if (online && MDNS.begin("mtemp")) MDNS.addService("http", "tcp", 80);
-    Serial.printf("WIFI %s %s\n", online ? "connected" : "lost", WiFi.localIP().toString().c_str());
+    Preferences p;
+    p.begin("wifi", true);
+    String host = p.getString("host", "mtemp");  // a second Core2 on the network needs its own name (HOST)
+    p.end();
+    if (online && MDNS.begin(host.c_str())) MDNS.addService("http", "tcp", 80);
+    Serial.printf("WIFI %s %s %s.local\n", online ? "connected" : "lost", WiFi.localIP().toString().c_str(), host.c_str());
   }
 
   const char *ea, *eb;
